@@ -1,0 +1,25 @@
+{
+  "_help": "key: 영문·숫자 ID(토큰 Secret 이름 THREADS_TOKEN_<KEY 대문자>에 쓰임). category: categories/ 아래 폴더 이름. slot: 같은 카테고리 안에서 0~9, 겹치면 안 됨(같은 날 같은 주제 방지). audience: 이 계정이 말을 거는 독자. handle: Threads 아이디(메모용). enabled: false면 건너뜀. 토큰 Secret이 없는 계정은 자동으로 건너뜀.",
+  "accounts": [
+    {"key": "home01", "category": "home-scent", "slot": 0, "handle": "", "enabled": true, "audience": "자취하는 1인 가구 직장인"},
+    {"key": "home02", "category": "home-scent", "slot": 1, "handle": "", "enabled": true, "audience": "신혼부부"},
+    {"key": "home03", "category": "home-scent", "slot": 2, "handle": "", "enabled": true, "audience": "아이를 키우는 가족"},
+    {"key": "home04", "category": "home-scent", "slot": 3, "handle": "", "enabled": true, "audience": "강아지와 사는 사람"},
+    {"key": "home05", "category": "home-scent", "slot": 4, "handle": "", "enabled": true, "audience": "고양이와 사는 사람"},
+    {"key": "home06", "category": "home-scent", "slot": 5, "handle": "", "enabled": true, "audience": "오래된 아파트나 주택에 사는 사람"},
+    {"key": "home07", "category": "home-scent", "slot": 6, "handle": "", "enabled": true, "audience": "향초·디퓨저 같은 향을 좋아하는 사람"},
+    {"key": "home08", "category": "home-scent", "slot": 7, "handle": "", "enabled": true, "audience": "청소와 정리를 좋아하는 미니멀리스트"},
+    {"key": "home09", "category": "home-scent", "slot": 8, "handle": "", "enabled": true, "audience": "집에서 일하는 재택근무자·프리랜서"},
+    {"key": "home10", "category": "home-scent", "slot": 9, "handle": "", "enabled": true, "audience": "부모님과 함께 사는 가족"},
+    {"key": "move01", "category": "moving-tips", "slot": 0, "handle": "", "enabled": true, "audience": "처음 독립하는 사회초년생"},
+    {"key": "move02", "category": "moving-tips", "slot": 1, "handle": "", "enabled": true, "audience": "신혼집으로 이사하는 예비부부"},
+    {"key": "move03", "category": "moving-tips", "slot": 2, "handle": "", "enabled": true, "audience": "아이가 있는 가족 이사"},
+    {"key": "move04", "category": "moving-tips", "slot": 3, "handle": "", "enabled": true, "audience": "반려동물과 함께 이사하는 사람"},
+    {"key": "move05", "category": "moving-tips", "slot": 4, "handle": "", "enabled": true, "audience": "원룸에서 혼자 이사하는 자취생"},
+    {"key": "move06", "category": "moving-tips", "slot": 5, "handle": "", "enabled": true, "audience": "전세·월세 계약을 앞둔 세입자"},
+    {"key": "move07", "category": "moving-tips", "slot": 6, "handle": "", "enabled": true, "audience": "정리·수납에 관심 많은 사람"},
+    {"key": "move08", "category": "moving-tips", "slot": 7, "handle": "", "enabled": true, "audience": "다른 지역으로 이직·전근해 이사하는 직장인"},
+    {"key": "move09", "category": "moving-tips", "slot": 8, "handle": "", "enabled": true, "audience": "부모님 이사를 도와드리는 자녀"},
+    {"key": "move10", "category": "moving-tips", "slot": 9, "handle": "", "enabled": true, "audience": "이사를 자주 다니는 사람"}
+  ]
+}

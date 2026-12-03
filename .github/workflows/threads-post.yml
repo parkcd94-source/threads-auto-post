@@ -2,17 +2,21 @@ name: Daily Threads Post
 
 on:
   schedule:
-    # 매일 18:10 KST (= 09:10 UTC) — 저녁 6~7시 발행 슬롯.
-    # GitHub 예약 실행은 혼잡 시 수 분~수십 분 늦어질 수 있어 정각보다 10분 뒤로 잡음
-    - cron: "10 9 * * *"
+    # 06:30 KST (= 21:30 UTC 전날)에 시작해 글을 미리 만들고, 07:00 KST에 게시한다.
+    # GitHub 예약 실행은 혼잡하면 수 분~수십 분 늦어질 수 있어 30분 일찍 시작한다.
+    - cron: "30 21 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
         description: "게시하지 않고 글만 생성 (true/false)"
         required: false
-        default: "false"
+        default: "true"
       post_date:
         description: "기준 날짜 YYYY-MM-DD (비우면 오늘)"
+        required: false
+        default: ""
+      only_account:
+        description: "이 계정만 실행 (예: home01, 쉼표로 여러 개, 비우면 전체)"
         required: false
         default: ""
 
@@ -23,7 +27,7 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -37,9 +41,9 @@ jobs:
 
       - name: Generate and publish
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
-          THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+          # 계정별 토큰(THREADS_TOKEN_<KEY>)을 한꺼번에 넘긴다. 값은 로그에서 자동으로 가려진다.
+          ALL_SECRETS: ${{ toJSON(secrets) }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           POST_DATE: ${{ github.event.inputs.post_date || '' }}
+          ONLY_ACCOUNT: ${{ github.event.inputs.only_account || '' }}
         run: python post.py

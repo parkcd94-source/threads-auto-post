@@ -1,55 +1,59 @@
 ---
 name: threads-post
-description: 스레드 글 발행 — [집냄새] Threads 자동 게시 프로젝트를 운영한다. 글 미리보기(dry run), 수동 발행, 주제 캘린더 연장·수정, 글쓰기 규칙(prd.md) 수정, 발행 시간 변경, Actions 실행 확인, Threads 토큰 갱신을 할 때 사용한다. "스레드 글 발행", "오늘 글 미리 보여줘", "캘린더 60일 더 짜줘", "발행 시간 바꿔줘" 같은 요청에 쓴다.
+description: 스레드 글 발행 — Threads 멀티 계정(집냄새·이사 꿀팁 등 카테고리별 20개 계정) 자동 게시 프로젝트를 운영한다. 글 미리보기(dry run), 수동 발행, 계정·카테고리 추가, 주제 목록 수정, 글쓰기 규칙(프롬프트) 수정, 발행 시간 변경, Actions 실행 확인, Threads 토큰 등록·갱신을 할 때 사용한다. "스레드 글 발행", "오늘 글 미리 보여줘", "계정 추가해줘", "프롬프트 바꿔줘", "주제 더 짜줘" 같은 요청에 쓴다.
 ---
 
 # 스레드 글 발행
 
-매일 저녁 6~7시(KST) GitHub Actions가 `post.py`를 실행해 그날의 [집냄새] 주제로 Claude가 150자 이내 글을 쓰고 Threads에 게시한다. 이 스킬은 그 파이프라인을 운영하고 고치는 절차다. 프로젝트 규칙은 `CLAUDE.md`, 글쓰기 규칙은 `prd.md`가 기준이다.
+매일 06:30 KST에 GitHub Actions가 `post.py`를 실행한다. 계정마다 글을 만든 뒤 07:00 KST에 20~40초 간격으로 Threads에 게시한다. 프로젝트 규칙은 `CLAUDE.md`, 기획은 `prd.md`가 기준이다. 사용자는 초보자이므로 쉬운 말로 단계별로 안내한다.
 
-## 파이프라인 한눈에
+## 파이프라인
 
-1. `topics.json` → 오늘 날짜(KST)의 `calendar` 항목(`topic`, `angle`). 없으면 `weekdays` 요일 주제.
-2. `prd.md`의 `## 글쓰기 규칙` 섹션 → Claude 시스템 지시문으로 그대로 전달.
-3. Claude(`claude-opus-5-5`)가 본문 생성 → 150자 초과 시 최대 3회 재생성 → 그래도 넘으면 문장 경계에서 자름.
-4. Threads API: 컨테이너 생성 → 상태 확인 → `threads_publish`.
-5. `.github/workflows/threads-post.yml`: cron `10 9 * * *`(18:10 KST) + 수동 실행(`dry_run`, `post_date` 입력).
+1. `accounts.json`: enabled이고 토큰 Secret `THREADS_TOKEN_<KEY>`가 있는 계정만 대상.
+2. 주제: `categories/<cat>/topics.json`에서 오늘(MM-DD)이 `special`이면 그 주제, 아니면 `pool[(날짜 + slot×6) % 60]`.
+3. 지시문: `categories/<cat>/rules.md` 전체 + 계정 `audience` + 주제·관점 → Claude(`claude-opus-5-5`)가 150자 이내로 작성(초과 시 3회 재시도 후 자름).
+4. 게시: 예약 실행이면 07:00까지 대기 → 순서를 섞어 20~40초 간격으로 게시. `/me`로 사용자 ID를 찾으므로 토큰만 있으면 된다.
+5. 한 계정 실패는 다른 계정에 영향 없음. 끝에 실패 계정 목록과 함께 실행을 실패로 표시.
 
 ## 작업별 절차
 
 ### 글 미리보기 (게시 안 함)
-- 로컬에 Python과 키가 있으면: `DRY_RUN=1`(필요하면 `POST_DATE=YYYY-MM-DD`)으로 `python post.py`.
-- 없으면 Actions에서 실행: `gh workflow run threads-post.yml -f dry_run=true -f post_date=YYYY-MM-DD` → `gh run watch` → `gh run view --log`에서 「생성된 글」 부분을 보여 준다.
-- 결과를 prd.md 규칙(길이, 톤, 금지 표현)에 비추어 점검하고 문제를 짚어 준다.
+- `gh workflow run threads-post.yml -f dry_run=true [-f post_date=YYYY-MM-DD] [-f only_account=home01]`
+- `gh run watch` 후 `gh run view --log`에서 「■ 계정 [카테고리] 주제」 아래 본문을 보여 주고, `rules.md` 기준(길이, 톤, 금지 표현, 계정끼리 겹치는 문장)으로 점검한다.
+- 수동 실행은 기본값이 `dry_run=true`라 실수로 게시되지 않는다.
 
 ### 수동 발행 (실제 게시)
-- 실제 게시는 되돌리기 어렵다. **반드시 사용자에게 먼저 확인**받고 `dry_run=false`로 실행한다.
-- 같은 날 예약 실행이 이미 게시했는지 `gh run list --workflow threads-post.yml`로 확인해 중복 게시를 막는다.
+- 되돌리기 어렵다. **사용자 확인 후** `-f dry_run=false`로 실행한다. 가능하면 `only_account`로 범위를 좁힌다.
+- 같은 날 예약 실행이 이미 게시했는지 `gh run list --workflow threads-post.yml`로 확인해 중복을 막는다.
 
-### 캘린더 연장·수정
-- 형식: `"YYYY-MM-DD": {"topic": "...", "angle": "..."}`. topic은 무엇에 관한 글인지, angle은 어떤 관점·팁으로 풀지.
-- 연장할 때: 마지막 날짜 다음 날부터 빈틈없이 이어서 만든다. 1주 단위로 공간·주제 묶음(현관, 부엌, 욕실, 침실, 세탁, 반려동물, 향과 기억 등)을 돌리고, 계절·절기·공휴일을 반영하고, 기존 topic과 겹치지 않게 한다.
-- 건강·의학 효능이나 브랜드가 필요한 주제는 넣지 않는다(prd.md 금지 항목).
-- 저장 후 검증: JSON 파싱, 날짜 개수, 누락 날짜가 없는지 확인한다(PowerShell이면 `ConvertFrom-Json`으로 연속 날짜 비교).
+### 자세한 프롬프트(글쓰기 규칙) 반영
+- 사용자가 준 프롬프트를 해당 카테고리 `categories/<cat>/rules.md`에 반영한다. 파일 전체가 지시문이므로 섹션 구조(카테고리, 형식, 구성, 톤, 금지, 사실 정보)에 맞춰 넣는다.
+- 150자 한도를 바꾸면 `post.py`의 `MAX_CHARS`도 바꾼다.
+- 특정 계정에만 적용할 내용은 그 계정의 `audience`를 구체적으로 고치는 것으로 처리한다.
+- 반영 후 dry run으로 카테고리별 1~2개 계정을 확인한다.
 
-### 글쓰기 규칙 변경
-- `prd.md`의 `## 글쓰기 규칙` 섹션만 고친다. 섹션 제목은 바꾸지 않는다(`post.py`가 이 제목으로 찾는다).
-- 규칙을 코드(`post.py`)에 중복해서 적지 않는다. 150자 한도만 코드 상수 `MAX_CHARS`로도 관리되므로 길이를 바꾸면 두 곳을 같이 바꾼다.
-- 바꾼 뒤 dry run으로 한 편 생성해 확인한다.
+### 계정 추가·변경
+- `accounts.json`에 `{"key", "category", "slot", "handle", "enabled", "audience"}` 추가. key는 영문·숫자, slot은 같은 카테고리 안에서 0~9 중 겹치지 않게.
+- 계정이 10개를 넘는 카테고리는 pool을 늘리거나 slot 간격(`post.py`의 step)을 다시 계산해 같은 날 주제가 겹치지 않는지 확인한다.
+- 토큰 등록 안내(아래)를 이어서 한다.
+
+### 카테고리 추가
+- `categories/` 아래 기존 폴더를 복사해 새 영문 id로 만들고 `rules.md`, `topics.json`(`name`, `special`, `pool` 60개)을 새로 쓴다.
+- pool 작성 기준: 실용 팁과 공감 소재를 섞고, 계절·기념일은 `special`로, 겹치는 주제 없이.
 
 ### 발행 시간 변경
-- cron은 UTC = KST − 9시간. 예: 20:00 KST → `0 11 * * *`.
-- GitHub 예약 실행은 수 분~수십 분 늦을 수 있으니 슬롯 시작보다 5~10분 뒤로 잡는다.
-- `post.py`의 `SLOT_START_HOUR`, `SLOT_END_HOUR`, `prd.md`의 「운영」 섹션도 함께 고친다.
+- `post.py`의 `PUBLISH_HOUR`, `PUBLISH_MINUTE`와 cron(UTC = KST − 9시간, 게시 30분 전 시작)을 함께 고치고 `prd.md`에도 반영한다.
+
+### Threads 토큰 등록·갱신
+- 토큰 값은 Claude가 보거나 입력하지 않는다. 사용자가 직접 입력한다.
+- 발급: Meta 개발자 사이트에서 앱 하나(사용 사례 "Threads API 액세스", 권한 `threads_basic`·`threads_content_publish`)에 각 Threads 계정을 테스터로 추가 → 계정에서 초대 수락 → 사용자 토큰 생성기에서 계정별 토큰 생성.
+- 등록: 터미널에서 `gh secret set THREADS_TOKEN_HOME01 --repo parkcd94-source/threads-auto-post` 실행 후 붙여 넣기. 터미널 도구로 실행하면 입력 대기 중 Ctrl-C가 들어갈 수 있으니, 사용자가 직접 입력하게 하거나 GitHub 웹(Settings → Secrets and variables → Actions)을 안내한다.
+- 갱신(60일마다): `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=<현재 토큰>`으로 새 토큰을 받아 같은 이름으로 다시 등록.
 
 ### Actions 상태 확인
-- `gh run list --workflow threads-post.yml --limit 7`로 최근 실행을 보고, 실패한 실행은 `gh run view <id> --log-failed`로 원인을 찾는다.
-- 흔한 원인: Threads 토큰 만료(401/190 오류), Secrets 누락, 슬롯 밖 실행 경고(오류 아님).
-
-### Threads 토큰 갱신 (60일마다)
-- 토큰 값은 Claude가 다루지 않는다. 사용자가 직접 갱신 URL을 열어 새 토큰을 받고 `gh secret set THREADS_ACCESS_TOKEN`으로 입력하도록 안내한다.
-  `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=<현재 토큰>`
+- `gh run list --workflow threads-post.yml --limit 7`, 실패하면 `gh run view <id> --log-failed`.
+- 흔한 원인: 토큰 만료(401, 오류 코드 190), Secret 이름 오타, ANTHROPIC_API_KEY 없음.
 
 ## 변경 후 마무리
-- 바꾼 파일을 커밋하고 push한다(push 전 사용자 확인).
-- 영향을 받는 경우 dry run 한 번으로 확인한다.
+- JSON을 고쳤으면 파싱·slot 중복·pool 개수를 검증한다.
+- 커밋하고, 사용자 확인 후 push한다.
