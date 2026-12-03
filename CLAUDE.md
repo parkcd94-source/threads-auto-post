@@ -26,7 +26,7 @@
 ## 작업 규칙
 
 - **규칙 변경은 `rules.md`에서만.** `post.py`에 규칙 문장을 복사하지 않는다. 글자 수 한도만 `MAX_CHARS`와 함께 바꾼다.
-- **계정 추가:** `accounts.json`에 key(영문·숫자), category, 겹치지 않는 slot(0~9), audience를 넣는다. 토큰은 Secret `THREADS_TOKEN_<KEY 대문자>`.
+- **계정 추가:** `accounts.json`에 key(영문·숫자), category, 겹치지 않는 slot(0~9), audience를 넣는다. 토큰은 Secret `THREADS_TOKEN_<KEY 대문자>`이며, **워크플로 `env`에도 같은 이름으로 한 줄 추가**한다. `toJSON(secrets)`로 한꺼번에 넘기면 GitHub가 악성 워크플로로 의심해 실행을 막으니 쓰지 않는다.
 - **카테고리 추가:** `categories/` 아래 폴더를 복사해 `rules.md`와 `topics.json`을 바꾼다. pool은 60개 정도가 좋다(계정 10개가 겹치지 않게 6칸씩 어긋나게 돌림).
 - **시간대:** 날짜·게시 시각은 KST, cron은 UTC(KST − 9시간). 발행 시간을 바꾸면 cron, `PUBLISH_HOUR`/`PUBLISH_MINUTE`, `prd.md`를 함께 고친다.
 - **JSON 수정 후 검증:** 파싱 오류, slot 중복, pool 개수를 확인한다.

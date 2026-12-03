@@ -41,8 +41,28 @@ jobs:
 
       - name: Generate and publish
         env:
-          # 계정별 토큰(THREADS_TOKEN_<KEY>)을 한꺼번에 넘긴다. 값은 로그에서 자동으로 가려진다.
-          ALL_SECRETS: ${{ toJSON(secrets) }}
+          # 필요한 Secret만 하나씩 넘긴다. 계정을 추가하면 여기에도 한 줄 추가한다.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          THREADS_TOKEN_HOME01: ${{ secrets.THREADS_TOKEN_HOME01 }}
+          THREADS_TOKEN_HOME02: ${{ secrets.THREADS_TOKEN_HOME02 }}
+          THREADS_TOKEN_HOME03: ${{ secrets.THREADS_TOKEN_HOME03 }}
+          THREADS_TOKEN_HOME04: ${{ secrets.THREADS_TOKEN_HOME04 }}
+          THREADS_TOKEN_HOME05: ${{ secrets.THREADS_TOKEN_HOME05 }}
+          THREADS_TOKEN_HOME06: ${{ secrets.THREADS_TOKEN_HOME06 }}
+          THREADS_TOKEN_HOME07: ${{ secrets.THREADS_TOKEN_HOME07 }}
+          THREADS_TOKEN_HOME08: ${{ secrets.THREADS_TOKEN_HOME08 }}
+          THREADS_TOKEN_HOME09: ${{ secrets.THREADS_TOKEN_HOME09 }}
+          THREADS_TOKEN_HOME10: ${{ secrets.THREADS_TOKEN_HOME10 }}
+          THREADS_TOKEN_MOVE01: ${{ secrets.THREADS_TOKEN_MOVE01 }}
+          THREADS_TOKEN_MOVE02: ${{ secrets.THREADS_TOKEN_MOVE02 }}
+          THREADS_TOKEN_MOVE03: ${{ secrets.THREADS_TOKEN_MOVE03 }}
+          THREADS_TOKEN_MOVE04: ${{ secrets.THREADS_TOKEN_MOVE04 }}
+          THREADS_TOKEN_MOVE05: ${{ secrets.THREADS_TOKEN_MOVE05 }}
+          THREADS_TOKEN_MOVE06: ${{ secrets.THREADS_TOKEN_MOVE06 }}
+          THREADS_TOKEN_MOVE07: ${{ secrets.THREADS_TOKEN_MOVE07 }}
+          THREADS_TOKEN_MOVE08: ${{ secrets.THREADS_TOKEN_MOVE08 }}
+          THREADS_TOKEN_MOVE09: ${{ secrets.THREADS_TOKEN_MOVE09 }}
+          THREADS_TOKEN_MOVE10: ${{ secrets.THREADS_TOKEN_MOVE10 }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           POST_DATE: ${{ github.event.inputs.post_date || '' }}
           ONLY_ACCOUNT: ${{ github.event.inputs.only_account || '' }}

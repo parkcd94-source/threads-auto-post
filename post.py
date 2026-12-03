@@ -9,9 +9,9 @@
   4. 예약 실행이면 07:00 KST까지 기다렸다가 계정마다 20~40초 간격으로 게시한다.
 
 환경 변수
-  ALL_SECRETS       GitHub Secrets 전체(JSON). 없으면 일반 환경 변수에서 찾는다.
-    ANTHROPIC_API_KEY
-    THREADS_TOKEN_<KEY>   계정별 Threads 장기 액세스 토큰 (예: THREADS_TOKEN_HOME01)
+  ANTHROPIC_API_KEY
+  THREADS_TOKEN_<KEY>   계정별 Threads 장기 액세스 토큰 (예: THREADS_TOKEN_HOME01)
+                        계정을 추가하면 워크플로 env에도 한 줄 추가해야 한다.
   DRY_RUN=1         글만 생성하고 게시하지 않음
   POST_DATE=YYYY-MM-DD  기준 날짜 (테스트용)
   ONLY_ACCOUNT=home01   이 계정만 실행 (쉼표로 여러 개)
@@ -41,13 +41,11 @@ WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 # ---------- 설정 읽기 ----------
 
 def load_secrets() -> dict:
-    raw = os.environ.get("ALL_SECRETS", "").strip()
-    secrets = json.loads(raw) if raw else {}
-    # 로컬 실행 대비: 일반 환경 변수도 함께 본다
-    for k, v in os.environ.items():
-        if k == "ANTHROPIC_API_KEY" or k.startswith("THREADS_TOKEN_"):
-            secrets.setdefault(k, v)
-    return secrets
+    """워크플로가 넘긴 환경 변수에서 API 키와 계정별 토큰을 모은다(빈 값은 제외)."""
+    return {
+        k: v for k, v in os.environ.items()
+        if v and (k == "ANTHROPIC_API_KEY" or k.startswith("THREADS_TOKEN_"))
+    }
 
 
 def token_name(key: str) -> str:

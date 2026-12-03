@@ -35,7 +35,8 @@ description: 스레드 글 발행 — Threads 멀티 계정(집냄새·이사 �
 ### 계정 추가·변경
 - `accounts.json`에 `{"key", "category", "slot", "handle", "enabled", "audience"}` 추가. key는 영문·숫자, slot은 같은 카테고리 안에서 0~9 중 겹치지 않게.
 - 계정이 10개를 넘는 카테고리는 pool을 늘리거나 slot 간격(`post.py`의 step)을 다시 계산해 같은 날 주제가 겹치지 않는지 확인한다.
-- 토큰 등록 안내(아래)를 이어서 한다.
+- `.github/workflows/threads-post.yml`의 `env`에 `THREADS_TOKEN_<KEY>: ${{ secrets.THREADS_TOKEN_<KEY> }}` 한 줄을 추가한다(`toJSON(secrets)`는 GitHub가 악성으로 의심해 막으니 금지).
+- 토큰 등록 안내(아래)를 이어서 한다. 초보자에게는 GitHub 웹의 Secret 추가 페이지(`/settings/secrets/actions/new`)에서 Name과 값을 붙여 넣게 하는 방법이 가장 쉽다.
 
 ### 카테고리 추가
 - `categories/` 아래 기존 폴더를 복사해 새 영문 id로 만들고 `rules.md`, `topics.json`(`name`, `special`, `pool` 60개)을 새로 쓴다.
