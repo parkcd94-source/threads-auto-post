@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: threads-studio
+    runtime: python
+    plan: free
+    region: singapore
+    rootDir: studio
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 180
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      # 화면 잠금 비밀번호 — 배포할 때 직접 입력합니다.
+      - key: STUDIO_PASSCODE
+        sync: false
+      # 업리카 API 키 — 배포할 때 직접 입력합니다(저장소에는 절대 넣지 않음).
+      - key: UPLIKA_API_KEY
+        sync: false

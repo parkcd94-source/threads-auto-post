@@ -16,6 +16,7 @@
 | `categories/moving-tips/` | 이사 꿀팁 글쓰기 규칙 + 주제 60개 |
 | `post.py` | 글 생성과 게시 |
 | `.github/workflows/threads-post.yml` | 06:30 시작 → 07:00 게시 |
+| `studio/` | **스레드 관리실** — 업리카로 원문·사진·댓글 체인을 묶어 두고 버튼으로 직접 발행하는 웹 앱 ([안내](studio/README.md)) |
 
 ## 필요한 Secrets
 

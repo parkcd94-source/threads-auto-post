@@ -2,3 +2,11 @@ __pycache__/
 *.pyc
 .env
 .venv/
+
+# 스레드 관리실(studio) — 실행할 때 생기는 데이터, 비밀 값
+studio.db
+studio.db-*
+uploads/
+.env.*
+!.env.example
+.vercel
