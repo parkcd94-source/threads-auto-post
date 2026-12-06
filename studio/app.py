@@ -39,7 +39,7 @@ from urllib.parse import quote
 import requests
 from flask import Flask, jsonify, make_response, redirect, request, send_file, session
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # ------------------------------------------------------------------ paths
 
@@ -63,6 +63,8 @@ MAX_MEDIA_BYTES = 4 * 1024 * 1024
 MAX_ROOT_CHARS = 500          # 스레드 본문 한 토막
 MAX_REPLY_CHARS = 500
 MAX_REPLIES = 20
+MAX_MEDIA_PER_ITEM = 20       # 스레드 한 토막에 붙는 사진 수(업리카 Threads 한도)
+MAX_QUOTE_CHARS = 300         # 인용 메모(발행 텍스트가 아니라 보관용 메모)
 MODES = ("exact", "reference")
 STATUSES = ("ready", "scheduled", "posted", "failed")
 PUBLISH_POLL_SECONDS = 45
@@ -133,6 +135,7 @@ CREATE TABLE IF NOT EXISTS flows (
     mode          TEXT,
     root_content  TEXT,
     root_media_id TEXT,
+    root_media_ids TEXT DEFAULT '',
     replies_json  TEXT,
     schedule_note TEXT,
     status        TEXT DEFAULT 'ready',
@@ -187,6 +190,7 @@ def init_db():
                 ("published_url", "TEXT DEFAULT ''"),
                 ("published_at", "TEXT DEFAULT ''"),
                 ("publish_error", "TEXT DEFAULT ''"),
+                ("root_media_ids", "TEXT DEFAULT ''"),
             ):
                 if name not in cols:
                     conn.execute("ALTER TABLE flows ADD COLUMN %s %s" % (name, ddl))
@@ -239,6 +243,41 @@ def text(value, limit):
     if value is None:
         return ""
     return str(value)[:limit]
+
+
+MEDIA_ID_RE = re.compile(r"[a-f0-9]{16}")
+
+
+def clean_media_ids(value, legacy=None):
+    """사진 id 목록 정리. 리스트·단일 문자열·예전 필드 모두 받는다."""
+    if isinstance(value, list):
+        raw = value
+    elif isinstance(value, str) and value:
+        raw = [value]
+    else:
+        raw = []
+    if not raw and isinstance(legacy, str) and legacy:
+        raw = [legacy]
+    out = []
+    for item in raw:
+        if isinstance(item, str) and MEDIA_ID_RE.fullmatch(item) and item not in out:
+            out.append(item)
+    return out[:MAX_MEDIA_PER_ITEM]
+
+
+def row_media_ids(row, list_key, single_key):
+    """DB 행에서 사진 id 목록을 읽는다(새 목록 칼럼 우선, 없으면 예전 단일 칼럼)."""
+    keys = row.keys()
+    ids = []
+    if list_key in keys and row[list_key]:
+        try:
+            parsed = json.loads(row[list_key])
+        except (TypeError, ValueError):
+            parsed = []
+        ids = clean_media_ids(parsed)
+    if not ids and single_key in keys and row[single_key]:
+        ids = clean_media_ids(row[single_key])
+    return ids
 
 
 # ------------------------------------------------------------------ auth
@@ -489,16 +528,21 @@ def flow_dict(row, by_id):
         for item in raw:
             if not isinstance(item, dict):
                 continue
-            mid = item.get("media_id") or None
+            ids = clean_media_ids(item.get("media_ids"), item.get("media_id"))
+            mid = ids[0] if ids else None
             replies.append(
                 {
                     "content": item.get("content") or "",
+                    "quote": item.get("quote") or "",
                     "media_id": mid,
                     "media_url": ("api/media/" + mid) if mid else None,
+                    "media_ids": ids,
+                    "media_urls": ["api/media/" + m for m in ids],
                 }
             )
     acct = by_id.get(row["account_id"])
-    root_media = row["root_media_id"] or None
+    root_ids = row_media_ids(row, "root_media_ids", "root_media_id")
+    root_media = root_ids[0] if root_ids else None
     keys = row.keys()
     return {
         "id": row["id"],
@@ -510,6 +554,8 @@ def flow_dict(row, by_id):
         "root_content": row["root_content"] or "",
         "root_media_id": root_media,
         "root_media_url": ("api/media/" + root_media) if root_media else None,
+        "root_media_ids": root_ids,
+        "root_media_urls": ["api/media/" + m for m in root_ids],
         "replies": replies,
         "reply_count": len(replies),
         "schedule_note": row["schedule_note"] or "",
@@ -672,15 +718,15 @@ def build_thread_items(flow):
     """플로우 → [{content, mediaIds}] 체인. 발행 전에 길이를 검사한다."""
     items = []
     root = (flow["root_content"] or "").strip()
-    root_media = flow["root_media_id"] or None
-    if not root and not root_media:
+    root_ids = row_media_ids(flow, "root_media_ids", "root_media_id")
+    if not root and not root_ids:
         raise UplikaError("empty", "본문이나 사진이 있어야 발행할 수 있어요.")
     if len(root) > MAX_ROOT_CHARS:
         raise UplikaError(
             "too_long",
             "본문이 %d자예요. 스레드는 한 토막 %d자까지예요." % (len(root), MAX_ROOT_CHARS),
         )
-    items.append({"content": root, "mediaIds": [root_media] if root_media else []})
+    items.append({"content": root, "mediaIds": root_ids})
 
     try:
         raw = json.loads(flow["replies_json"] or "[]")
@@ -692,8 +738,8 @@ def build_thread_items(flow):
         if not isinstance(item, dict):
             continue
         content = (item.get("content") or "").strip()
-        mid = item.get("media_id") or None
-        if not content and not mid:
+        ids = clean_media_ids(item.get("media_ids"), item.get("media_id"))
+        if not content and not ids:
             continue
         if len(content) > MAX_REPLY_CHARS:
             raise UplikaError(
@@ -701,7 +747,7 @@ def build_thread_items(flow):
                 "%d번째 댓글이 %d자예요. 한 토막 %d자까지예요."
                 % (idx + 1, len(content), MAX_REPLY_CHARS),
             )
-        items.append({"content": content, "mediaIds": [mid] if mid else []})
+        items.append({"content": content, "mediaIds": ids})
     return items
 
 
@@ -950,6 +996,23 @@ def accounts_sync():
                     stamp,
                 ),
             )
+        # 업리카에 같은 아이디가 연결되면 수동으로 적어둔 계정을 실제 계정으로 바꿔 준다.
+        synced_handles = {}
+        for item in items:
+            if isinstance(item, dict) and item.get("id"):
+                key = (item.get("handle") or "").strip().lstrip("@").lower()
+                if key:
+                    synced_handles[key] = item["id"]
+        for manual in conn.execute(
+            "SELECT id, handle FROM accounts WHERE status = 'manual'"
+        ).fetchall():
+            key = (manual["handle"] or "").strip().lstrip("@").lower()
+            target = synced_handles.get(key)
+            if target:
+                conn.execute(
+                    "UPDATE flows SET account_id = ? WHERE account_id = ?", (target, manual["id"])
+                )
+                conn.execute("DELETE FROM accounts WHERE id = ?", (manual["id"],))
         conn.commit()
     finally:
         conn.close()
@@ -988,6 +1051,42 @@ def account_update(account_id):
 
     row = query("SELECT * FROM accounts WHERE id = ?", (account_id,))[0]
     return jsonify(ok=True, account=account_dict(row))
+
+
+@app.post("/api/accounts/manual")
+def account_create_manual():
+    """업리카에 아직 연결되지 않은 계정도 아이디만 적어 초안을 묶어둘 수 있게."""
+    body = request.get_json(silent=True) or {}
+    handle = text(body.get("handle"), 60).strip().lstrip("@").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._]{2,40}", handle):
+        return err("bad_handle", "스레드 아이디는 영문·숫자·._ 2~40자로 넣어 주세요.")
+    if query("SELECT id FROM accounts WHERE lower(handle) = lower(?)", (handle,)):
+        return err("dup_handle", "이미 같은 아이디의 계정이 있어요.")
+    display = text(body.get("display_name"), 80).strip() or handle
+    aid = "manual_" + uuid.uuid4().hex[:8]
+    execute(
+        "INSERT INTO accounts (id, handle, display_name, status, enabled, missing_json, "
+        "concept, schedule_time, updated_at) VALUES (?, ?, ?, 'manual', 1, '{}', '', '', ?)",
+        (aid, handle, display, now_iso()),
+    )
+    row = query("SELECT * FROM accounts WHERE id = ?", (aid,))[0]
+    return jsonify(ok=True, account=account_dict(row))
+
+
+@app.delete("/api/accounts/<account_id>")
+def account_delete(account_id):
+    rows = query("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if not rows:
+        return err("not_found", "그 계정을 찾지 못했어요.", 404)
+    if (rows[0]["status"] or "") != "manual":
+        return err(
+            "not_manual",
+            "업리카에서 가져온 계정은 여기서 지울 수 없어요. 업리카 대시보드에서 연결을 끊어 주세요.",
+        )
+    if query("SELECT id FROM flows WHERE account_id = ? LIMIT 1", (account_id,)):
+        return err("in_use", "이 계정으로 저장한 플로우가 있어서 지울 수 없어요.")
+    execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+    return jsonify(ok=True, deleted=account_id)
 
 
 # ----------------------------------------------------------------- media
@@ -1063,12 +1162,18 @@ def clean_replies(value):
         if not isinstance(item, dict):
             continue
         content = text(item.get("content"), MAX_REPLY_CHARS)
-        media_id = item.get("media_id") or None
-        if isinstance(media_id, str) and not re.fullmatch(r"[a-f0-9]{16}", media_id):
-            media_id = None
-        if not content.strip() and not media_id:
+        ids = clean_media_ids(item.get("media_ids"), item.get("media_id"))
+        quote = text(item.get("quote"), MAX_QUOTE_CHARS).strip()
+        if not content.strip() and not ids:
             continue
-        out.append({"content": content, "media_id": media_id})
+        out.append(
+            {
+                "content": content,
+                "media_id": ids[0] if ids else None,
+                "media_ids": ids,
+                "quote": quote,
+            }
+        )
     return out
 
 
@@ -1093,11 +1198,17 @@ def flow_save():
         set_fields["mode"] = mode
     if "root_content" in body:
         set_fields["root_content"] = text(body.get("root_content"), 4000)
-    if "root_media_id" in body:
-        mid = body.get("root_media_id") or None
-        if mid is not None and not re.fullmatch(r"[a-f0-9]{16}", str(mid)):
-            return err("bad_media", "사진을 다시 올려 주세요.")
-        set_fields["root_media_id"] = mid
+    if "root_media_ids" in body or "root_media_id" in body:
+        raw_ids = body.get("root_media_ids")
+        if raw_ids is None:
+            raw_ids = body.get("root_media_id")
+        raw_list = raw_ids if isinstance(raw_ids, list) else ([raw_ids] if raw_ids else [])
+        for candidate in raw_list:
+            if candidate and not re.fullmatch(r"[a-f0-9]{16}", str(candidate)):
+                return err("bad_media", "사진을 다시 올려 주세요.")
+        ids = clean_media_ids(raw_ids)
+        set_fields["root_media_ids"] = json.dumps(ids)
+        set_fields["root_media_id"] = ids[0] if ids else None
     if "replies" in body:
         replies = clean_replies(body.get("replies"))
         if replies is None:
@@ -1135,6 +1246,7 @@ def flow_save():
         set_fields.setdefault("title", "")
         set_fields.setdefault("mode", "exact")
         set_fields.setdefault("root_media_id", None)
+        set_fields.setdefault("root_media_ids", "[]")
         set_fields.setdefault("schedule_note", "")
         set_fields.setdefault("status", "ready")
         set_fields["created_at"] = now_iso()
@@ -1183,6 +1295,13 @@ def flow_publish(fid):
         )
     if not row["account_id"]:
         return err("no_account", "발행할 계정이 지정되지 않았어요. 플로우를 수정해 계정을 골라 주세요.")
+    acct_rows = query("SELECT * FROM accounts WHERE id = ?", (row["account_id"],))
+    if acct_rows and (acct_rows[0]["status"] or "") == "manual":
+        return err(
+            "not_connected",
+            "이 계정은 업리카에 아직 연결돼 있지 않아요. 업리카 대시보드에서 연결한 뒤 계정 탭에서 "
+            "'업리카 새로고침'을 누르고, 플로우를 수정해 실제 계정을 골라 주세요.",
+        )
 
     try:
         items = build_thread_items(row)

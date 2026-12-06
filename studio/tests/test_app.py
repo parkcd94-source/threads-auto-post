@@ -99,8 +99,7 @@ class StudioBase(unittest.TestCase):
         self.assertTrue(payload["ok"], payload)
         return payload["flow"]
 
-    def add_media(self):
-        media_id = "abcdef0123456789"
+    def add_media(self, media_id="abcdef0123456789"):
         filename = media_id + ".png"
         os.makedirs(self.studio.UPLOAD_DIR, exist_ok=True)
         with open(os.path.join(self.studio.UPLOAD_DIR, filename), "wb") as fh:
@@ -541,6 +540,144 @@ class TestPublish(StudioBase):
         fresh = self.studio.app.test_client()
         res = fresh.post("/api/flows/%d/publish" % flow["id"])
         self.assertEqual(res.status_code, 401)
+
+
+# ------------------------------------------------------- 여러 장·인용 메모
+
+
+class TestMultipleMediaAndQuote(StudioBase):
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+
+    def test_multi_images_and_quote_round_trip(self):
+        ids = [self.add_media("aaaaaaaaaaaaaaa1"), self.add_media("aaaaaaaaaaaaaaa2")]
+        flow = self.save_flow(
+            root_media_ids=ids,
+            replies=[{"content": "댓글1", "media_ids": ids, "quote": "@x 2026-10-27 대표님 글"}],
+        )
+        self.assertEqual(flow["root_media_ids"], ids)
+        self.assertEqual(flow["root_media_id"], ids[0])
+        self.assertEqual(flow["root_media_urls"], ["api/media/" + i for i in ids])
+        self.assertEqual(flow["replies"][0]["media_ids"], ids)
+        self.assertEqual(flow["replies"][0]["quote"], "@x 2026-10-27 대표님 글")
+        loaded = self.client.get("/api/load").get_json()["flows"][0]
+        self.assertEqual(loaded["replies"][0]["media_ids"], ids)
+        self.assertEqual(loaded["replies"][0]["quote"], "@x 2026-10-27 대표님 글")
+
+    def test_legacy_single_media_still_works(self):
+        mid = self.add_media("bbbbbbbbbbbbbbb1")
+        flow = self.save_flow(root_media_id=mid, replies=[{"content": "x", "media_id": mid}])
+        self.assertEqual(flow["root_media_ids"], [mid])
+        self.assertEqual(flow["replies"][0]["media_ids"], [mid])
+
+    def test_bad_media_id_in_list_rejected(self):
+        self.make_account()
+        res = self.api("post", "/api/flows", json={
+            "account_id": "conn_1", "root_content": "x", "replies": [],
+            "root_media_ids": ["zzz"]})
+        self.assertEqual(res.get_json()["error"], "bad_media")
+
+    def test_publish_sends_every_media_id(self):
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "f" * 60})
+        self.studio.PUBLISH_POLL_SECONDS = 0
+        ids = [self.add_media("ccccccccccccccc1"), self.add_media("ccccccccccccccc2")]
+        flow = self.save_flow(root_media_ids=ids, replies=[{"content": "댓글", "media_ids": ids}])
+        calls = {"presign": 0}
+
+        def fake_post(url, **kw):
+            if url.endswith("/media/presign"):
+                calls["presign"] += 1
+                return FakeResp(201, {"id": "med_up_%d" % calls["presign"],
+                                      "uploadUrl": "https://storage.example/x",
+                                      "contentType": "image/png"})
+            if url.endswith("/complete"):
+                return FakeResp(200, {})
+            if url.endswith("/v1/posts"):
+                return FakeResp(200, {"id": "post_1", "status": "published", "targets": [
+                    {"status": "published", "url": "https://www.threads.net/@tester/post/abc"}]})
+            raise AssertionError("unexpected POST " + url)
+
+        with mock.patch.object(self.studio.requests, "post", side_effect=fake_post) as post_mock, \
+                mock.patch.object(self.studio.requests, "put", return_value=FakeResp(200, {})), \
+                mock.patch.object(self.studio.requests, "get",
+                                  return_value=FakeResp(200, {"id": "post_1", "status": "published",
+                                                              "targets": [{"status": "published"}]})):
+            res = self.api("post", "/api/flows/%d/publish" % flow["id"])
+        self.assertTrue(res.get_json()["ok"], res.get_json())
+        self.assertEqual(calls["presign"], 2)
+        sent = post_mock.call_args_list[-1].kwargs["json"]
+        self.assertEqual(len(sent["threadItems"][0]["mediaIds"]), 2)
+        self.assertEqual(len(sent["threadItems"][1]["mediaIds"]), 2)
+
+
+# ---------------------------------------------------------- 수동 계정
+
+
+class TestManualAccount(StudioBase):
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+
+    def create(self, handle):
+        return self.api("post", "/api/accounts/manual", json={"handle": handle}).get_json()
+
+    def save_for(self, aid, **over):
+        body = {"account_id": aid, "title": "테스트", "mode": "exact", "root_content": "본문",
+                "replies": [], "schedule_note": ""}
+        body.update(over)
+        payload = self.api("post", "/api/flows", json=body).get_json()
+        self.assertTrue(payload["ok"], payload)
+        return payload["flow"]
+
+    def test_create_and_save_draft(self):
+        payload = self.create("@elephant.9__9")
+        self.assertTrue(payload["ok"], payload)
+        self.assertTrue(payload["account"]["id"].startswith("manual_"))
+        self.assertEqual(payload["account"]["handle"], "elephant.9__9")
+        flow = self.save_for(payload["account"]["id"], root_content="초안")
+        self.assertEqual(flow["account_handle"], "elephant.9__9")
+
+    def test_bad_handle_rejected(self):
+        self.assertEqual(self.create("한글아이디")["error"], "bad_handle")
+
+    def test_duplicate_handle_rejected(self):
+        self.create("dup.one")
+        self.assertEqual(self.create("DUP.one")["error"], "dup_handle")
+
+    def test_publish_refused_for_manual_account(self):
+        aid = self.create("notyet")["account"]["id"]
+        flow = self.save_for(aid, root_content="초안")
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "g" * 60})
+        res = self.api("post", "/api/flows/%d/publish" % flow["id"])
+        self.assertEqual(res.get_json()["error"], "not_connected")
+
+    def test_delete_blocked_while_used(self):
+        aid = self.create("useme")["account"]["id"]
+        self.save_for(aid)
+        self.assertEqual(self.api("delete", "/api/accounts/" + aid).get_json()["error"], "in_use")
+        self.assertEqual(len(self.client.get("/api/load").get_json()["accounts"]), 1)
+
+    def test_delete_unused_manual_account(self):
+        aid = self.create("unused")["account"]["id"]
+        self.assertTrue(self.api("delete", "/api/accounts/" + aid).get_json()["ok"])
+        self.assertEqual(self.client.get("/api/load").get_json()["accounts"], [])
+
+    def test_sync_turns_manual_into_real_account(self):
+        aid = self.create("elephant.9__9")["account"]["id"]
+        self.save_for(aid)
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "h" * 60})
+        fake = FakeResp(200, {"data": [{"id": "acc_real_1", "handle": "elephant.9__9",
+                                        "displayName": "이사", "status": "active"}]})
+        with mock.patch.object(self.studio.requests, "get", return_value=fake):
+            res = self.api("post", "/api/accounts/sync", json={})
+        payload = res.get_json()
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual([a["id"] for a in payload["accounts"]], ["acc_real_1"])
+        stored = self.client.get("/api/load").get_json()["flows"][0]
+        self.assertEqual(stored["account_id"], "acc_real_1")
 
 
 if __name__ == "__main__":

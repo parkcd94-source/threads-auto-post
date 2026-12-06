@@ -154,6 +154,12 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 
 /* ---------- photo ---------- */
 .photo-slot{margin-top:9px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:8px;margin-top:9px}
+.gallery .ph img{max-height:130px}
+.quote-inp{margin-top:8px;font-size:12.5px}
+.manual-acc{display:flex;gap:7px;margin:0 0 12px;align-items:center}
+.manual-acc .inp{flex:1;min-width:0}
+.manual-acc button{white-space:nowrap;flex:none}
 .ph-add{display:flex;align-items:center;gap:11px;width:100%;text-align:left;border:1px dashed var(--line-2);border-radius:10px;padding:12px;background:var(--panel-2)}
 .ph-add svg{width:22px;height:22px;flex:none;stroke:var(--muted);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .ph-add b{display:block;font-size:12.5px;color:var(--ink);font-weight:600}
@@ -444,6 +450,10 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       <button class="ghost" id="btn-sync">업리카 새로고침</button>
     </div>
     <div id="key-box"></div>
+    <div class="manual-acc">
+      <input class="inp inp-sm" id="manual-handle" maxlength="40" placeholder="@elephant.9__9 · 업리카에 아직 연결 안 된 계정도 초안을 묶을 수 있어요">
+      <button class="ghost" id="btn-manual-acc" type="button">계정 추가</button>
+    </div>
     <div id="acct-list"></div>
     <p class="foot">업리카(uplika.com) 대시보드에서 스레드 계정을 연결하면 여기에 나타나요. 워크스페이스 1개에 스레드 1계정이 붙어요.<br>여기 적어둔 컨셉·시간·ON/OFF를 보고 제가 발행 일정을 잡아요.</p>
   </section>
@@ -459,7 +469,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 </div>
 
 <div id="toast" role="status"></div>
-<input type="file" id="file-picker" accept="image/*" hidden>
+<input type="file" id="file-picker" accept="image/*" multiple hidden>
 
 <template id="tpl-publish">
   <button type="button" class="publish">지금 바로 발행</button>
@@ -493,7 +503,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   };
 
   function blankDraft(){
-    return {account_id:'', mode:'exact', title:'', root_content:'', root_media:null, replies:[], schedule_note:''};
+    return {account_id:'', mode:'exact', title:'', root_content:'', root_medias:[], replies:[], schedule_note:''};
   }
 
   // ------------------------------------------------ boot / data
@@ -557,9 +567,15 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       var d = JSON.parse(raw);
       if (d && typeof d === 'object'){
         S.draft = Object.assign(blankDraft(), d);
+        S.draft.root_medias = Array.isArray(d.root_medias) ? d.root_medias : (d.root_media ? [d.root_media] : []);
         if (!Array.isArray(S.draft.replies)) S.draft.replies = [];
         S.draft.replies = S.draft.replies.map(function(r){
-          return {content: (r && r.content) || '', media: (r && r.media) || null};
+          r = r || {};
+          return {
+            content: r.content || '',
+            medias: Array.isArray(r.medias) ? r.medias : (r.media ? [r.media] : []),
+            quote: r.quote || ''
+          };
         });
       }
     } catch(e){}
@@ -649,7 +665,8 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       var initial = (a.handle || a.display_name || '?').replace(/^@/, '').slice(0, 1).toUpperCase();
       var avatar = '<span class="av">' + esc(initial) + '</span>';
       var sub = a.enabled ? (a.handle ? '@' + a.handle : '연결됨') : '꺼짐';
-      if (a.enabled && a.status && a.status !== 'active') sub = a.status;
+      if (a.enabled && a.status === 'manual') sub = '업리카 미연결 · 초안 전용';
+      else if (a.enabled && a.status && a.status !== 'active') sub = a.status;
       b.innerHTML = avatar + '<span class="who"><b>' + esc(a.display_name || a.handle || a.id) + '</b><span>' + esc(sub) + '</span></span>';
       row.appendChild(b);
     });
@@ -718,47 +735,20 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   function kbLabel(m){ return m && m.kb ? m.kb + 'KB' : ''; }
 
   function renderRootPhoto(){
-    var slot = $('#root-photo');
-    slot.innerHTML = '';
-    var m = S.draft.root_media;
-    if (m){
-      var fig = document.createElement('figure');
-      fig.className = 'ph';
-      fig.innerHTML =
-        '<img src="' + esc(m.url) + '" alt="">' +
-        '<figcaption><span class="mono">' + esc(kbLabel(m)) + '</span>' +
-        '<button type="button" data-r>빼기</button><button type="button" data-c>교체</button></figcaption>';
-      fig.querySelector('[data-r]').addEventListener('click', function(){
-        S.draft.root_media = null; renderRootPhoto(); queueDraftSave(); renderSaveMeta();
-      });
-      fig.querySelector('[data-c]').addEventListener('click', function(){
-        pickFile(function(file){
-          uploadPhoto(file, function(mm){
-            S.draft.root_media = mm; renderRootPhoto(); queueDraftSave(); renderSaveMeta();
-          });
-        });
-      });
-      slot.appendChild(fig);
-    } else {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ph-add';
-      btn.innerHTML =
-        '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.4"/><path d="M4 17l5-5 4 4 3-2 4 4"/></svg>' +
-        '<span><b>사진 추가</b><span>고르면 자동으로 줄여서 올려요 · 최대 1080px</span></span>';
-      btn.addEventListener('click', function(){
-        pickFile(function(file){
-          uploadPhoto(file, function(mm){
-            S.draft.root_media = mm; renderRootPhoto(); queueDraftSave(); renderSaveMeta();
-          });
-        });
-      });
-      slot.appendChild(btn);
-    }
+    var host = $('#root-photo');
+    if (!Array.isArray(S.draft.root_medias)) S.draft.root_medias = [];
+    renderGallery(host, S.draft.root_medias, function(){
+      renderRootPhoto(); queueDraftSave(); renderSaveMeta();
+    });
+    addPhotosBtn(host, function(mm){
+      S.draft.root_medias.push(mm); renderRootPhoto(); queueDraftSave(); renderSaveMeta();
+    });
   }
 
   function chainSig(){
-    return S.draft.replies.length + '|' + S.draft.replies.map(function(r){ return r.media ? r.media.id : '-'; }).join(',');
+    return S.draft.replies.length + '|' + S.draft.replies.map(function(r){
+      return ((r.medias || []).map(function(m){ return m.id; }).join('.') || '-') + '~' + (r.quote ? r.quote.length : 0);
+    }).join(',');
   }
 
   function renderChain(force){
@@ -783,6 +773,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
             '<button type="button" class="chipbtn del" data-act="del">삭제</button>' +
           '</div>' +
           '<div class="photo-slot" data-role="photo"></div>' +
+          '<input class="inp inp-sm quote-inp" data-role="quote" maxlength="300" placeholder="인용 메모(선택) · 예: @elephant.9__9 2026-10-27 「네.. 저 이사업체 대표입니다..」">' +
         '</div>';
       var ta = li.querySelector('textarea');
       ta.value = r.content;
@@ -799,42 +790,72 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       li.querySelector('[data-act=del]').addEventListener('click', function(){
         S.draft.replies.splice(i, 1); renderChain(true); queueDraftSave(); renderSaveMeta();
       });
+      var medias = Array.isArray(r.medias) ? r.medias : (r.medias = []);
       li.querySelector('[data-act=photo]').addEventListener('click', function(){
-        pickFile(function(file){
-          uploadPhoto(file, function(mm){
-            r.media = mm; renderChain(true); queueDraftSave(); renderSaveMeta();
+        pickFiles(function(files){
+          files.forEach(function(file){
+            uploadPhoto(file, function(mm){
+              medias.push(mm); renderChain(true); queueDraftSave(); renderSaveMeta();
+            });
           });
         });
       });
-      photoSlot(li.querySelector('[data-role=photo]'), r.media, {
-        onRemove: function(){ r.media = null; renderChain(true); queueDraftSave(); renderSaveMeta(); },
-        onReplace: function(file){
-          uploadPhoto(file, function(mm){ r.media = mm; renderChain(true); queueDraftSave(); renderSaveMeta(); });
-        }
+      renderGallery(li.querySelector('[data-role=photo]'), medias, function(){
+        renderChain(true); queueDraftSave(); renderSaveMeta();
+      });
+      var quote = li.querySelector('[data-role=quote]');
+      quote.value = r.quote || '';
+      quote.addEventListener('input', function(){
+        r.quote = quote.value; queueDraftSave(); renderSaveMeta();
       });
       ol.appendChild(li);
     });
     renderSaveMeta();
   }
 
-  function photoSlot(host, media, h){
+  function renderGallery(host, medias, onChange){
     host.innerHTML = '';
-    if (!media) return;
-    var fig = document.createElement('figure');
-    fig.className = 'ph';
-    fig.innerHTML =
-      '<img src="' + esc(media.url) + '" alt="">' +
-      '<figcaption><span class="mono">' + esc(kbLabel(media)) + '</span>' +
-      '<button type="button" data-r>빼기</button><button type="button" data-c>교체</button></figcaption>';
-    fig.querySelector('[data-r]').addEventListener('click', h.onRemove);
-    fig.querySelector('[data-c]').addEventListener('click', function(){ pickFile(h.onReplace); });
-    host.appendChild(fig);
+    if (!medias || !medias.length) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'gallery';
+    medias.forEach(function(m, idx){
+      var fig = document.createElement('figure');
+      fig.className = 'ph';
+      fig.innerHTML =
+        '<img src="' + esc(m.url) + '" alt="">' +
+        '<figcaption><span class="mono">' + esc(kbLabel(m)) + '</span>' +
+        '<button type="button" data-r>빼기</button></figcaption>';
+      fig.querySelector('[data-r]').addEventListener('click', function(){
+        medias.splice(idx, 1);
+        onChange();
+      });
+      wrap.appendChild(fig);
+    });
+    host.appendChild(wrap);
+  }
+
+  function addPhotosBtn(host, onMedia){
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ph-add';
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.4"/><path d="M4 17l5-5 4 4 3-2 4 4"/></svg>' +
+      '<span><b>사진 추가</b><span>여러 장 고를 수 있어요 · 1080px로 줄여서 올려요</span></span>';
+    btn.addEventListener('click', function(){
+      pickFiles(function(files){ files.forEach(function(file){ uploadPhoto(file, onMedia); }); });
+    });
+    host.appendChild(btn);
   }
 
   function renderSaveMeta(){
     var replies = S.draft.replies.length;
-    var photos = (S.draft.root_media ? 1 : 0) + S.draft.replies.filter(function(r){ return !!r.media; }).length;
-    $('#sm-line').textContent = '댓글 ' + replies + '개' + (replies ? ' 이어짐' : '');
+    var photos = S.draft.root_medias.length;
+    var quotes = 0;
+    S.draft.replies.forEach(function(r){
+      photos += (r.medias || []).length;
+      if (r.quote) quotes++;
+    });
+    $('#sm-line').textContent = '댓글 ' + replies + '개' + (replies ? ' 이어짐' : '') + (quotes ? ' · 인용 ' + quotes : '');
     $('#sm-sub').textContent = '사진 ' + photos + '장 · ' + S.draft.root_content.length + '자';
   }
 
@@ -872,8 +893,17 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     rows.forEach(function(f, i){
       var card = document.createElement('article');
       card.className = 'fcard' + (f.status === 'posted' ? ' is-done' : '');
-      var thumb = f.root_media_url ? '<img class="thumb" src="' + esc(f.root_media_url) + '" alt="">' : '';
+      var firstUrl = (f.root_media_urls && f.root_media_urls.length) ? f.root_media_urls[0] : f.root_media_url;
+      var thumb = firstUrl ? '<img class="thumb" src="' + esc(firstUrl) + '" alt="">' : '';
       var when = f.schedule_note ? ' · ' + esc(f.schedule_note) : '';
+      var photos = (f.root_media_ids || []).length;
+      var quotes = [];
+      (f.replies || []).forEach(function(r){
+        photos += (r.media_ids || []).length;
+        if (r.quote) quotes.push(r.quote);
+      });
+      var metaBits = '<b>댓글 ' + f.reply_count + '개</b> 이어짐' + (photos ? ' · 사진 ' + photos + '장' : '') +
+        (quotes.length ? ' · 인용 ' + quotes.length : '') + when;
       card.innerHTML =
         '<div class="fcard-top">' +
           '<span class="mono idx">#' + pad(total - S.data.flows.indexOf(f)) + '</span>' +
@@ -884,7 +914,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         '<div class="fcard-body">' + thumb +
           '<div class="ftxt"><h3>' + esc(flowTitle(f)) + '</h3>' +
           '<p>' + esc(snippet(f.root_content, 110) || '사진만 있는 글') + '</p>' +
-          '<div class="fmeta mono"><b>댓글 ' + f.reply_count + '개</b> 이어짐' + when + '</div></div>' +
+          '<div class="fmeta mono">' + metaBits + '</div></div>' +
         '</div>';
 
       var actions = document.createElement('div');
@@ -951,6 +981,14 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         perr.textContent = f.publish_error;
         card.appendChild(perr);
       }
+      if (quotes.length){
+        var qn = document.createElement('div');
+        qn.className = 'pubnote';
+        qn.innerHTML = quotes.map(function(q, qi){
+          return '<span>인용 ' + (qi + 1) + ' · ' + esc(q) + '</span>';
+        }).join('');
+        card.appendChild(qn);
+      }
       if (S.pendingPublish === f.id){
         var pc = document.createElement('div');
         pc.className = 'confirm pub';
@@ -978,9 +1016,13 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       mode: f.mode === 'reference' ? 'reference' : 'exact',
       title: f.title || '',
       root_content: f.root_content || '',
-      root_media: f.root_media_id ? {id: f.root_media_id, url: f.root_media_url, kb: 0} : null,
+      root_medias: mediaObjects(f.root_media_ids, f.root_media_urls, f.root_media_id, f.root_media_url),
       replies: (f.replies || []).map(function(r){
-        return {content: r.content || '', media: r.media_id ? {id: r.media_id, url: r.media_url, kb: 0} : null};
+        return {
+          content: r.content || '',
+          medias: mediaObjects(r.media_ids, r.media_urls, r.media_id, r.media_url),
+          quote: r.quote || ''
+        };
       }),
       schedule_note: f.schedule_note || ''
     };
@@ -989,6 +1031,12 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     renderAll();
     setTab('compose');
     toast('수정 모드 · 저장하면 덮어써요', 2600);
+  }
+
+  function mediaObjects(ids, urls, singleId, singleUrl){
+    var list = (Array.isArray(ids) && ids.length) ? ids : (singleId ? [singleId] : []);
+    var srcs = (Array.isArray(urls) && urls.length) ? urls : (singleUrl ? [singleUrl] : []);
+    return list.map(function(id, i){ return {id: id, url: srcs[i] || ('api/media/' + id), kb: 0}; });
   }
 
   function setStatus(id, status){
@@ -1111,7 +1159,8 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 
       var days = daysLeft(a.token_expires_at);
       var chips = [];
-      chips.push('<span class="badge2 ' + (a.status === 'active' ? 'on' : 'warn2') + '">' + esc(a.status === 'active' ? '정상' : a.status) + '</span>');
+      var statusText = a.status === 'active' ? '정상' : (a.status === 'manual' ? '수동 등록' : a.status);
+      chips.push('<span class="badge2 ' + (a.status === 'active' ? 'on' : 'warn2') + '">' + esc(statusText) + '</span>');
       if (days !== null) chips.push('<span class="badge2 ' + (days <= 7 ? 'warn2' : 'dim') + '">D-' + days + '</span>');
       if (missingText(a.missing)) chips.push('<span class="badge2 warn2">권한 확인</span>');
       if (!a.enabled) chips.push('<span class="badge2 dim">OFF</span>');
@@ -1125,6 +1174,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
           '<div class="chips">' + chips.join('') + '</div>' +
         '</div>' +
         (missingText(a.missing) ? '<div class="warn">' + esc(missingText(a.missing)) + ' · 업리카에서 다시 연결해 주세요.</div>' : '') +
+        (a.status === 'manual' ? '<div class="acard-row" style="margin-top:9px"><button class="ghost sm" type="button" data-delacc>계정 지우기</button><span class="saved">업리카에 연결하면 이 계정의 초안이 실제 계정으로 옮겨져요</span></div>' : '') +
         '<div class="acard-grid">' +
           '<label>컨셉 · 말투<textarea class="ta" data-concept rows="2" placeholder="예: 집냄새 고민을 짚어주는 담백한 반말체"></textarea></label>' +
           '<div class="acard-row">' +
@@ -1155,6 +1205,17 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       concept.addEventListener('input', push);
       time.addEventListener('change', push);
       en.addEventListener('change', function(){ push(); renderAccountRow(); renderMode(); });
+      var delAcc = card.querySelector('[data-delacc]');
+      if (delAcc) delAcc.addEventListener('click', function(){
+        api('api/accounts/' + encodeURIComponent(a.id), {method:'DELETE'})
+          .then(function(r){ return r.json(); }).then(function(j){
+            if (!j.ok) throw new Error(j.message || '지우지 못했어요');
+            S.data.accounts = S.data.accounts.filter(function(x){ return x.id !== a.id; });
+            if (S.draft.account_id === a.id) S.draft.account_id = firstAccountId();
+            renderAll();
+            toast('계정을 지웠어요');
+          }).catch(function(e){ toast(e.message || '지우지 못했어요'); });
+      });
       list.appendChild(card);
     });
   }
@@ -1251,7 +1312,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 
   // ------------------------------------------------ media
   var pendingPick = null;
-  function pickFile(cb){
+  function pickFiles(cb){
     pendingPick = cb;
     $('#file-picker').click();
   }
@@ -1347,7 +1408,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   function saveFlow(afterSaved){
     var d = S.draft;
     if (!d.account_id) { toast('대상 계정을 먼저 골라 주세요'); return; }
-    if (!d.root_content.trim() && !d.root_media) { toast('본문이나 사진 중 하나는 있어야 해요'); return; }
+    if (!d.root_content.trim() && !d.root_medias.length) { toast('본문이나 사진 중 하나는 있어야 해요'); return; }
     var editing = S.editing;
     var btn = $('#btn-save');
     btn.disabled = true; btn.textContent = '저장 중…';
@@ -1356,8 +1417,14 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       title: d.title.trim(),
       mode: d.mode,
       root_content: d.root_content,
-      root_media_id: d.root_media ? d.root_media.id : null,
-      replies: d.replies.map(function(r){ return {content: r.content, media_id: r.media ? r.media.id : null}; }),
+      root_media_ids: d.root_medias.map(function(m){ return m.id; }),
+      replies: d.replies.map(function(r){
+        return {
+          content: r.content,
+          media_ids: (r.medias || []).map(function(m){ return m.id; }),
+          quote: r.quote || ''
+        };
+      }),
       schedule_note: d.schedule_note.trim()
     };
     if (editing) payload.id = editing; else payload.status = 'ready';
@@ -1433,7 +1500,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 
     $('#add-reply').addEventListener('click', function(){
       if (S.draft.replies.length >= 20) { toast('댓글은 20개까지 이어 붙일 수 있어요'); return; }
-      S.draft.replies.push({content:'', media:null});
+      S.draft.replies.push({content:'', medias:[], quote:''});
       renderChain(true);
       queueDraftSave();
       var items = document.querySelectorAll('#chain textarea');
@@ -1458,6 +1525,26 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       });
     });
     $('#btn-sync').addEventListener('click', syncAccounts);
+    $('#btn-manual-acc').addEventListener('click', function(){
+      var input = $('#manual-handle');
+      var btn = $('#btn-manual-acc');
+      var v = (input.value || '').trim();
+      if (!v) { toast('스레드 아이디를 넣어 주세요'); return; }
+      btn.disabled = true;
+      api('api/accounts/manual', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({handle: v})
+      }).then(function(r){ return r.json(); }).then(function(j){
+        if (!j.ok) throw new Error(j.message || '추가하지 못했어요');
+        S.data.accounts.push(j.account);
+        if (!S.draft.account_id) S.draft.account_id = j.account.id;
+        input.value = '';
+        renderAll();
+        toast('계정을 추가했어요 · 발행하려면 업리카 연결이 필요해요', 3600);
+      }).catch(function(e){
+        toast(e.message || '추가하지 못했어요');
+      }).then(function(){ btn.disabled = false; });
+    });
     $('#edit-cancel').addEventListener('click', function(){
       S.editing = null;
       resetDraft();
@@ -1465,11 +1552,11 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     });
 
     $('#file-picker').addEventListener('change', function(e){
-      var f = e.target.files && e.target.files[0];
+      var files = Array.prototype.slice.call(e.target.files || []);
       e.target.value = '';
       var cb = pendingPick;
       pendingPick = null;
-      if (f && cb) cb(f);
+      if (files.length && cb) cb(files);
     });
 
     document.addEventListener('visibilitychange', function(){
