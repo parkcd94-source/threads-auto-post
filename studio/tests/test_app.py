@@ -72,12 +72,12 @@ class StudioBase(unittest.TestCase):
         headers.setdefault("X-Studio-Passcode", self.passcode)
         return getattr(self.client, method)(path, headers=headers, **kw)
 
-    def make_account(self, account_id="conn_1", handle="@tester"):
+    def make_account(self, account_id="conn_1", handle="@tester", workspace_id=""):
         conn = sqlite3.connect(self.studio.DB_PATH)
         conn.execute(
-            "INSERT OR REPLACE INTO accounts (id, handle, display_name, status, enabled, missing_json, updated_at)"
-            " VALUES (?, ?, ?, 'active', 1, '{}', '')",
-            (account_id, handle, "테스터"),
+            "INSERT OR REPLACE INTO accounts (id, handle, display_name, status, enabled, missing_json,"
+            " workspace_id, updated_at) VALUES (?, ?, ?, 'active', 1, '{}', ?, '')",
+            (account_id, handle, "테스터", workspace_id),
         )
         conn.commit()
         conn.close()
@@ -805,6 +805,146 @@ class TestManualAccount(StudioBase):
         self.assertEqual([a["id"] for a in payload["accounts"]], ["acc_real_1"])
         stored = self.client.get("/api/load").get_json()["flows"][0]
         self.assertEqual(stored["account_id"], "acc_real_1")
+
+
+class TestMultiWorkspace(StudioBase):
+    """업리카 계정 하나에 워크스페이스가 여러 개일 때 (x-uplika-workspace)."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "m" * 60})
+
+    def workspace_required(self):
+        return FakeResp(400, {"error": {
+            "code": "workspace_required",
+            "message": "This account has more than one workspace. Say which one, then try again: "
+                       "sheep._baby_ (ws_sheep), helthy105 (ws_hel)",
+            "workspaces": [
+                {"id": "ws_sheep", "name": "sheep._baby_", "slug": "bb-is-good", "channels": 1},
+                {"id": "ws_hel", "name": "helthy105", "slug": "bb-is-good-2", "channels": 1},
+            ],
+        }})
+
+    def fake_get(self, url, **kw):
+        ws = (kw.get("headers") or {}).get("x-uplika-workspace")
+        if not ws:
+            return self.workspace_required()
+        if ws == "ws_hel":
+            return FakeResp(200, {"data": [{"id": "conn_hel", "handle": "helthy105",
+                                            "displayName": "헬씨", "status": "active",
+                                            "expiresInDays": 59}]})
+        if ws == "ws_sheep":
+            return FakeResp(200, {"data": [{"id": "conn_sheep", "handle": "sheep._baby_",
+                                            "displayName": "쉽새끼", "status": "active"}]})
+        return self.workspace_required()
+
+    def test_sync_imports_every_workspace(self):
+        with mock.patch.object(self.studio.requests, "get", side_effect=self.fake_get):
+            payload = self.api("post", "/api/accounts/sync", json={}).get_json()
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["synced"], 2)
+        by_handle = {a["handle"]: a for a in payload["accounts"]}
+        self.assertEqual(set(by_handle), {"helthy105", "sheep._baby_"})
+        self.assertEqual(by_handle["helthy105"]["workspace_id"], "ws_hel")
+        self.assertEqual(by_handle["sheep._baby_"]["workspace_id"], "ws_sheep")
+        self.assertEqual([w["id"] for w in payload["workspaces"]], ["ws_sheep", "ws_hel"])
+
+        stored = {a["handle"]: a for a in self.client.get("/api/load").get_json()["accounts"]}
+        self.assertEqual(stored["helthy105"]["workspace_id"], "ws_hel")
+
+    def test_sync_moves_manual_draft_to_workspace_account(self):
+        aid = self.api("post", "/api/accounts/manual", json={"handle": "helthy105"}).get_json()["account"]["id"]
+        flow = self.save_flow(account_id=aid, replies=[])
+        with mock.patch.object(self.studio.requests, "get", side_effect=self.fake_get):
+            payload = self.api("post", "/api/accounts/sync", json={}).get_json()
+        self.assertTrue(payload["ok"], payload)
+        stored = [f for f in self.client.get("/api/load").get_json()["flows"] if f["id"] == flow["id"]][0]
+        self.assertEqual(stored["account_id"], "conn_hel")
+        self.assertEqual(stored["account_handle"], "helthy105")
+        self.assertEqual(stored["account_display_name"], "헬씨")
+
+    def test_account_missing_from_key_is_marked_kept_while_used(self):
+        self.make_account("conn_old", "@gone")
+        flow = self.save_flow(account_id="conn_old", replies=[])
+        with mock.patch.object(self.studio.requests, "get", side_effect=self.fake_get):
+            payload = self.api("post", "/api/accounts/sync", json={}).get_json()
+        self.assertTrue(payload["ok"], payload)
+        accounts = {a["id"]: a for a in payload["accounts"]}
+        self.assertIn("conn_old", accounts)
+        self.assertEqual(accounts["conn_old"]["health"], "missing_in_key")
+
+        res = self.api("post", "/api/flows/%d/publish" % flow["id"])
+        self.assertEqual(res.get_json()["error"], "not_connected")
+
+    def test_account_missing_from_key_is_deleted_when_unused(self):
+        self.make_account("conn_old", "@gone")
+        with mock.patch.object(self.studio.requests, "get", side_effect=self.fake_get):
+            payload = self.api("post", "/api/accounts/sync", json={}).get_json()
+        self.assertNotIn("conn_old", [a["id"] for a in payload["accounts"]])
+
+
+class TestWorkspacePublish(StudioBase):
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "e" * 60})
+        self.studio.PUBLISH_POLL_SECONDS = 0
+
+    def test_publish_and_check_send_workspace_header(self):
+        media_id = self.add_media()
+        flow = self.save_flow(account_id=self.make_account("conn_hel", "helthy105", "ws_hel"),
+                              root_media_id=media_id, replies=[{"content": "댓글"}])
+        seen = []
+
+        def fake_post(url, **kw):
+            seen.append((url, kw.get("headers") or {}))
+            if url.endswith("/media/presign"):
+                return FakeResp(201, {"id": "med_up_1", "uploadUrl": "https://storage.example/x",
+                                      "contentType": "image/png"})
+            if url.endswith("/complete"):
+                return FakeResp(200, {"id": "med_up_1"})
+            if url.endswith("/v1/posts"):
+                return FakeResp(202, {"id": "post_1", "status": "published", "targets": [
+                    {"platform": "threads", "status": "published",
+                     "url": "https://www.threads.net/@helthy105/post/abc"}]})
+            raise AssertionError("unexpected POST " + url)
+
+        def fake_get(url, **kw):
+            seen.append((url, kw.get("headers") or {}))
+            return FakeResp(200, {"id": "post_1", "status": "published", "targets": [
+                {"platform": "threads", "status": "published"}]})
+
+        with mock.patch.object(self.studio.requests, "post", side_effect=fake_post), \
+                mock.patch.object(self.studio.requests, "put", return_value=FakeResp(200, {})), \
+                mock.patch.object(self.studio.requests, "get", side_effect=fake_get):
+            res = self.api("post", "/api/flows/%d/publish" % flow["id"])
+        payload = res.get_json()
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["status"], "posted")
+        self.assertTrue(seen)
+        for url, headers in seen:
+            self.assertEqual(headers.get("x-uplika-workspace"), "ws_hel", url)
+            self.assertTrue(str(headers.get("Authorization")).startswith("Bearer "), url)
+
+        with mock.patch.object(self.studio.requests, "get", side_effect=fake_get):
+            checked = self.api("post", "/api/flows/%d/check" % flow["id"])
+        self.assertEqual(checked.get_json()["status"], "posted")
+        self.assertEqual(seen[-1][1].get("x-uplika-workspace"), "ws_hel")
+
+    def test_account_without_workspace_sends_no_header(self):
+        flow = self.save_flow(replies=[])
+        seen = []
+
+        def fake_post(url, **kw):
+            seen.append((url, kw.get("headers") or {}))
+            return FakeResp(202, {"id": "post_1", "status": "published", "targets": [
+                {"platform": "threads", "status": "published"}]})
+
+        with mock.patch.object(self.studio.requests, "post", side_effect=fake_post):
+            self.api("post", "/api/flows/%d/publish" % flow["id"])
+        self.assertNotIn("x-uplika-workspace", seen[-1][1])
 
 
 if __name__ == "__main__":

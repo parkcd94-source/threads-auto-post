@@ -1260,6 +1260,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       chips.push('<span class="badge2 ' + (a.status === 'active' ? 'on' : 'warn2') + '">' + esc(statusText) + '</span>');
       if (days !== null) chips.push('<span class="badge2 ' + (days <= 7 ? 'warn2' : 'dim') + '">D-' + days + '</span>');
       if (missingText(a.missing)) chips.push('<span class="badge2 warn2">권한 확인</span>');
+      if (a.health === 'missing_in_key') chips.push('<span class="badge2 warn2">지금 키에 없음</span>');
       if (!a.enabled) chips.push('<span class="badge2 dim">OFF</span>');
 
       var initial = (a.handle || '?').replace(/^@/, '').slice(0, 1).toUpperCase();
@@ -1363,7 +1364,12 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 
     var line = document.createElement('div');
     line.className = 'keyok';
-    line.innerHTML = '<span class="led"></span><span>업리카에서 계정 ' + info.synced + '개 확인 · ' + fmtClock(info.at) + '</span>';
+    var wsLine = '';
+    if (info.workspaces && info.workspaces.length > 1){
+      wsLine = ' · 워크스페이스 ' + info.workspaces.length + '개(' +
+        info.workspaces.map(function(w){ return w.name || w.id; }).join(', ') + ') 모두 불러옴';
+    }
+    line.innerHTML = '<span class="led"></span><span>업리카에서 계정 ' + info.synced + '개 확인 · ' + fmtClock(info.at) + esc(wsLine) + '</span>';
     host.appendChild(line);
   }
 
@@ -1495,7 +1501,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
       }
       S.data.accounts = j.accounts || [];
       if (j.keySource) S.data.keySource = j.keySource;
-      S.syncInfo = {at: Date.now(), synced: (typeof j.synced === 'number' ? j.synced : 0), next: j.next || null, keySource: j.keySource || null};
+      S.syncInfo = {at: Date.now(), synced: (typeof j.synced === 'number' ? j.synced : 0), next: j.next || null, keySource: j.keySource || null, workspaces: j.workspaces || []};
       if (!S.draft.account_id || !S.data.accounts.some(function(a){ return a.id === S.draft.account_id; })){
         S.draft.account_id = firstAccountId();
       }

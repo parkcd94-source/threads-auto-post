@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     enabled          INTEGER DEFAULT 1,
     avatar_url       TEXT,
     platform         TEXT,
+    workspace_id     TEXT DEFAULT '',
     token_expires_at TEXT,
     health           TEXT,
     missing_json     TEXT,
@@ -195,6 +196,12 @@ def init_db():
             ):
                 if name not in cols:
                     conn.execute("ALTER TABLE flows ADD COLUMN %s %s" % (name, ddl))
+            acols = {row[1] for row in conn.execute("PRAGMA table_info(accounts)")}
+            for name, ddl in (
+                ("workspace_id", "TEXT DEFAULT ''"),
+            ):
+                if name not in acols:
+                    conn.execute("ALTER TABLE accounts ADD COLUMN %s %s" % (name, ddl))
             conn.commit()
         finally:
             conn.close()
@@ -490,13 +497,15 @@ def _server_error(_e):
 # ------------------------------------------------------------------ views
 
 
-def account_dict(row):
+def account_dict(row, ws_names=None):
     try:
         missing = json.loads(row["missing_json"] or "{}")
     except (TypeError, ValueError):
         missing = {}
     if not isinstance(missing, dict):
         missing = {}
+    ws_id = (row["workspace_id"] if "workspace_id" in row.keys() else "") or ""
+    ws_names = ws_names or {}
     return {
         "id": row["id"],
         "handle": row["handle"] or "",
@@ -505,6 +514,8 @@ def account_dict(row):
         "expires_in_days": row["expires_in_days"],
         "token_expires_at": row["token_expires_at"] or "",
         "platform": row["platform"] or "threads",
+        "workspace_id": ws_id,
+        "workspace_name": ws_names.get(ws_id, "") if ws_id else "",
         "health": row["health"] or "",
         "missing": {k: v for k, v in missing.items() if v},
         "concept": row["concept"] or "",
@@ -513,10 +524,20 @@ def account_dict(row):
     }
 
 
+def workspace_names():
+    """업리카 워크스페이스 id → 이름 (동기화할 때 저장해 둔다)."""
+    try:
+        raw = json.loads(get_setting("uplika_workspaces") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def accounts_list():
     rows = query("SELECT * FROM accounts")
     rows = sorted(rows, key=lambda r: ((r["handle"] or "").lower(), r["id"]))
-    return [account_dict(r) for r in rows]
+    names = workspace_names()
+    return [account_dict(r, names) for r in rows]
 
 
 def flow_dict(row, by_id):
@@ -619,8 +640,12 @@ def uplika_key():
     return "", None
 
 
-def _auth_headers(key):
-    return {"Authorization": "Bearer " + key, "Accept": "application/json"}
+def _auth_headers(key, workspace_id=""):
+    headers = {"Authorization": "Bearer " + key, "Accept": "application/json"}
+    if workspace_id:
+        # 업리카 계정에 워크스페이스가 여러 개면 어느 것인지 꼭 알려야 한다.
+        headers["x-uplika-workspace"] = workspace_id
+    return headers
 
 
 def _json_or_none(res):
@@ -658,6 +683,15 @@ def _raise_for(res, what):
             raise UplikaError("billing", "업리카 쪽 결제/크레딧이 부족해요. (%s)" % detail)
         if res.status_code == 429:
             raise UplikaError("rate", "업리카 요청이 잠시 제한됐어요. 조금 뒤 다시 시도해 주세요. (%s)" % detail)
+        if res.status_code == 400:
+            payload = _json_or_none(res)
+            node = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(node, dict) and node.get("code") == "workspace_required":
+                raise UplikaError(
+                    "workspace_required",
+                    "업리카 계정에 워크스페이스가 여러 개예요. 계정 탭에서 '업리카 계정 불러오기'를 눌러 "
+                    "워크스페이스를 먼저 맞춘 뒤 다시 시도해 주세요. (%s)" % detail,
+                )
         raise UplikaError("http_%s" % res.status_code, "%s 실패: %s" % (what, detail))
 
 
@@ -666,7 +700,49 @@ def media_row(media_id):
     return rows[0] if rows else None
 
 
-def upload_media(media_id, key):
+def _fetch_accounts(key, workspace_id=""):
+    return requests.get(
+        UPLIKA_BASE + "/accounts",
+        headers=_auth_headers(key, workspace_id),
+        timeout=UPLIKA_TIMEOUT,
+    )
+
+
+def _workspace_required(res):
+    """400 workspace_required → {workspaces, message}. 그 외에는 None."""
+    if res.status_code != 400:
+        return None
+    payload = _json_or_none(res)
+    node = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(node, dict) or node.get("code") != "workspace_required":
+        return None
+    raw = node.get("workspaces")
+    if not isinstance(raw, list):
+        raw = []
+    clean = []
+    for ws in raw:
+        if isinstance(ws, dict) and ws.get("id"):
+            clean.append(
+                {
+                    "id": str(ws["id"]),
+                    "name": str(ws.get("name") or ""),
+                    "slug": str(ws.get("slug") or ""),
+                    "channels": ws.get("channels"),
+                }
+            )
+    return {"workspaces": clean, "message": str(node.get("message") or "")[:300]}
+
+
+def account_workspace(account_id):
+    """계정 행의 workspace_id (없으면 빈 문자열)."""
+    rows = query("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if not rows:
+        return ""
+    row = rows[0]
+    return (row["workspace_id"] if "workspace_id" in row.keys() else "") or ""
+
+
+def upload_media(media_id, key, workspace_id=""):
     """사진 한 장: presign -> PUT -> complete. 돌려주는 값은 업리카 media id."""
     row = media_row(media_id)
     if not row:
@@ -686,7 +762,7 @@ def upload_media(media_id, key):
                 "contentType": mime,
                 "bytes": len(raw),
             },
-            headers=_auth_headers(key),
+            headers=_auth_headers(key, workspace_id),
             timeout=UPLIKA_TIMEOUT,
         )
     except requests.RequestException:
@@ -714,7 +790,7 @@ def upload_media(media_id, key):
     try:
         done = requests.post(
             UPLIKA_BASE + "/media/%s/complete" % quote(str(uplika_id)),
-            headers=_auth_headers(key),
+            headers=_auth_headers(key, workspace_id),
             timeout=UPLIKA_TIMEOUT,
         )
     except requests.RequestException:
@@ -799,7 +875,7 @@ def _first_error(post):
     return ""
 
 
-def poll_post(post_id, key, budget=None):
+def poll_post(post_id, key, budget=None, workspace_id=""):
     """발행 상태를 마지막까지 따라간다. 202는 완료가 아니라서 꼭 다시 읽어야 한다."""
     if budget is None:
         budget = PUBLISH_POLL_SECONDS
@@ -809,7 +885,7 @@ def poll_post(post_id, key, budget=None):
         try:
             res = requests.get(
                 UPLIKA_BASE + "/posts/" + quote(str(post_id)),
-                headers=_auth_headers(key),
+                headers=_auth_headers(key, workspace_id),
                 timeout=UPLIKA_TIMEOUT,
             )
         except requests.RequestException:
@@ -943,33 +1019,67 @@ def settings_clear():
 
 @app.post("/api/accounts/sync")
 def accounts_sync():
+    """업리카에 연결된 스레드 계정을 가져온다.
+
+    업리카 계정 하나에 워크스페이스가 여러 개면 /accounts가 400
+    workspace_required와 함께 워크스페이스 목록을 준다. 그때는 워크스페이스마다
+    x-uplika-workspace 헤더로 한 번씩 불러 모두 가져오고, 계정마다 어느
+    워크스페이스의 계정인지(workspace_id)를 저장한다. 발행·사진·상태 확인도
+    그 계정의 workspace_id를 함께 보낸다.
+    """
     key, source = uplika_key()
     if not key:
         return err("no_key", "업리카 API 키가 아직 없어요. 계정 탭에서 키를 넣어 주세요.")
 
     try:
-        res = requests.get(
-            UPLIKA_BASE + "/accounts",
-            headers=_auth_headers(key),
-            timeout=UPLIKA_TIMEOUT,
-        )
+        res = _fetch_accounts(key)
     except requests.RequestException:
         return err("network", "업리카에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
 
-    if res.status_code in (401, 403):
-        return err("auth", "업리카가 이 API 키를 거절했어요. 키를 다시 확인해 주세요.")
-    if res.status_code >= 400:
-        return err("http_%s" % res.status_code, "업리카가 오류를 돌려줬어요 (%s)." % res.status_code)
-    payload = _json_or_none(res)
-    if payload is None:
-        return err("bad_json", "업리카 응답을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.")
+    workspaces = []
+    items = []          # [(workspace_id, item)]
+    next_hint = None
 
-    items = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(items, list):
-        items = []
-    next_hint = payload.get("next") if isinstance(payload, dict) else None
-    if not isinstance(next_hint, dict):
-        next_hint = None
+    need_ws = _workspace_required(res)
+    if need_ws is not None:
+        workspaces = need_ws["workspaces"]
+        if not workspaces:
+            return err(
+                "workspace_required",
+                "업리카 계정에 워크스페이스가 여러 개인데 목록을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.",
+            )
+        for ws in workspaces:
+            try:
+                sub = _fetch_accounts(key, ws["id"])
+            except requests.RequestException:
+                return err("network", "업리카에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
+            if sub.status_code in (401, 403):
+                return err("auth", "업리카가 이 API 키를 거절했어요. 키를 다시 확인해 주세요.")
+            if sub.status_code >= 400:
+                continue
+            body = _json_or_none(sub)
+            got = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(got, list):
+                continue
+            for item in got:
+                if isinstance(item, dict) and item.get("id"):
+                    items.append((ws["id"], item))
+    else:
+        if res.status_code in (401, 403):
+            return err("auth", "업리카가 이 API 키를 거절했어요. 키를 다시 확인해 주세요.")
+        if res.status_code >= 400:
+            return err("http_%s" % res.status_code, "업리카가 오류를 돌려줬어요 (%s)." % res.status_code)
+        body = _json_or_none(res)
+        if body is None:
+            return err("bad_json", "업리카 응답을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.")
+        got = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(got, list):
+            got = []
+        items = [("", item) for item in got if isinstance(item, dict) and item.get("id")]
+        next_hint = body.get("next") if isinstance(body, dict) else None
+        if not isinstance(next_hint, dict):
+            next_hint = None
+
     if not items:
         # 업리카가 "연결된 채널 없음"을 알려주면 그대로 화면에 보여 준다.
         next_hint = next_hint or {
@@ -980,11 +1090,15 @@ def accounts_sync():
         next_hint.setdefault("url", UPLIKA_CONNECT_URL)
 
     stamp = now_iso()
+    if workspaces:
+        names = workspace_names()
+        for ws in workspaces:
+            if ws.get("name"):
+                names[ws["id"]] = ws["name"]
+        set_setting("uplika_workspaces", json.dumps(names, ensure_ascii=False))
     conn = connect()
     try:
-        for item in items:
-            if not isinstance(item, dict) or not item.get("id"):
-                continue
+        for workspace_id, item in items:
             missing = {
                 "needsReconsent": item.get("needsReconsent") or [],
                 "publishMissing": item.get("publishMissing") or [],
@@ -994,9 +1108,9 @@ def accounts_sync():
             conn.execute(
                 """
                 INSERT INTO accounts (id, handle, display_name, status, expires_in_days,
-                                      token_expires_at, avatar_url, platform, health,
-                                      missing_json, concept, schedule_time, enabled, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 1, ?)
+                                      token_expires_at, avatar_url, platform, workspace_id,
+                                      health, missing_json, concept, schedule_time, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 1, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     handle = excluded.handle,
                     display_name = excluded.display_name,
@@ -1005,6 +1119,7 @@ def accounts_sync():
                     token_expires_at = excluded.token_expires_at,
                     avatar_url = excluded.avatar_url,
                     platform = excluded.platform,
+                    workspace_id = excluded.workspace_id,
                     health = excluded.health,
                     missing_json = excluded.missing_json,
                     updated_at = excluded.updated_at
@@ -1018,6 +1133,7 @@ def accounts_sync():
                     item.get("tokenExpiresAt") or "",
                     item.get("avatarUrl") or "",
                     item.get("platform") or "threads",
+                    workspace_id,
                     item.get("health") or "",
                     json.dumps(missing, ensure_ascii=False),
                     stamp,
@@ -1025,21 +1141,38 @@ def accounts_sync():
             )
         # 업리카에 같은 아이디가 연결되면 수동으로 적어둔 계정을 실제 계정으로 바꿔 준다.
         synced_handles = {}
-        for item in items:
-            if isinstance(item, dict) and item.get("id"):
-                key = (item.get("handle") or "").strip().lstrip("@").lower()
-                if key:
-                    synced_handles[key] = item["id"]
+        for workspace_id, item in items:
+            handle_key = (item.get("handle") or "").strip().lstrip("@").lower()
+            if handle_key:
+                synced_handles[handle_key] = item["id"]
         for manual in conn.execute(
             "SELECT id, handle FROM accounts WHERE status = 'manual'"
         ).fetchall():
-            key = (manual["handle"] or "").strip().lstrip("@").lower()
-            target = synced_handles.get(key)
+            handle_key = (manual["handle"] or "").strip().lstrip("@").lower()
+            target = synced_handles.get(handle_key)
             if target:
                 conn.execute(
                     "UPDATE flows SET account_id = ? WHERE account_id = ?", (target, manual["id"])
                 )
                 conn.execute("DELETE FROM accounts WHERE id = ?", (manual["id"],))
+        # 지금 키(워크스페이스)에 없는 예전 계정 정리 — 초안이 있으면 표시만 남긴다.
+        seen = {item["id"] for _ws, item in items}
+        if items:
+            for old in conn.execute(
+                "SELECT id FROM accounts WHERE status != 'manual'"
+            ).fetchall():
+                if old["id"] in seen:
+                    continue
+                in_use = conn.execute(
+                    "SELECT id FROM flows WHERE account_id = ? LIMIT 1", (old["id"],)
+                ).fetchone()
+                if in_use:
+                    conn.execute(
+                        "UPDATE accounts SET health = 'missing_in_key', updated_at = ? WHERE id = ?",
+                        (stamp, old["id"]),
+                    )
+                else:
+                    conn.execute("DELETE FROM accounts WHERE id = ?", (old["id"],))
         conn.commit()
     finally:
         conn.close()
@@ -1048,6 +1181,7 @@ def accounts_sync():
         ok=True,
         synced=len(items),
         accounts=accounts_list(),
+        workspaces=workspaces,
         next=next_hint,
         keySource=source,
         uplikaConnectUrl=UPLIKA_CONNECT_URL,
@@ -1079,7 +1213,7 @@ def account_update(account_id):
     execute("UPDATE accounts SET %s WHERE id = ?" % sets, tuple(fields.values()) + (account_id,))
 
     row = query("SELECT * FROM accounts WHERE id = ?", (account_id,))[0]
-    return jsonify(ok=True, account=account_dict(row))
+    return jsonify(ok=True, account=account_dict(row, workspace_names()))
 
 
 @app.post("/api/accounts/manual")
@@ -1099,7 +1233,7 @@ def account_create_manual():
         (aid, handle, display, now_iso()),
     )
     row = query("SELECT * FROM accounts WHERE id = ?", (aid,))[0]
-    return jsonify(ok=True, account=account_dict(row))
+    return jsonify(ok=True, account=account_dict(row, workspace_names()))
 
 
 @app.delete("/api/accounts/<account_id>")
@@ -1325,7 +1459,7 @@ def flow_switch_account(fid):
         ok=True,
         changed=True,
         published=was_posted,
-        account=account_dict(account[0]),
+        account=account_dict(account[0], workspace_names()),
         flow=flow_payload(fid),
     )
 
@@ -1363,8 +1497,15 @@ def flow_publish(fid):
         return err(
             "not_connected",
             "이 계정은 업리카에 아직 연결돼 있지 않아요. 업리카 대시보드에서 연결한 뒤 계정 탭에서 "
-            "'업리카 새로고침'을 누르고, 플로우를 수정해 실제 계정을 골라 주세요.",
+            "'업리카 계정 불러오기'를 누르고, 플로우를 수정해 실제 계정을 골라 주세요.",
         )
+    if acct_rows and (acct_rows[0]["health"] or "") == "missing_in_key":
+        return err(
+            "not_connected",
+            "이 계정은 지금 업리카 키의 워크스페이스에 없어요. 계정 탭에서 키를 확인하고 "
+            "'업리카 계정 불러오기'를 다시 눌러 주세요.",
+        )
+    workspace_id = account_workspace(row["account_id"])
 
     try:
         items = build_thread_items(row)
@@ -1380,7 +1521,7 @@ def flow_publish(fid):
         for item in items:
             for mid in item.get("mediaIds") or []:
                 if mid not in media_ids:
-                    media_ids[mid] = upload_media(mid, key)
+                    media_ids[mid] = upload_media(mid, key, workspace_id)
 
         payload = {
             "accountIds": [row["account_id"]],
@@ -1406,7 +1547,7 @@ def flow_publish(fid):
             res = requests.post(
                 UPLIKA_BASE + "/posts",
                 json=payload,
-                headers=_auth_headers(key),
+                headers=_auth_headers(key, workspace_id),
                 timeout=UPLIKA_UPLOAD_TIMEOUT,
             )
         except requests.RequestException:
@@ -1418,7 +1559,7 @@ def flow_publish(fid):
         if not post_id:
             raise UplikaError("bad_response", "업리카가 발행 번호를 주지 않았어요. 보관함에서 상태를 확인해 주세요.")
 
-        final = post if _target_status(post) in ("published", "partial", "failed", "cancelled") else poll_post(post_id, key)
+        final = post if _target_status(post) in ("published", "partial", "failed", "cancelled") else poll_post(post_id, key, workspace_id=workspace_id)
         if not final:
             final = {"id": post_id, "status": "publishing", "targets": post.get("targets") or []}
         final.setdefault("id", post_id)
@@ -1468,7 +1609,8 @@ def flow_check(fid):
         return err("no_key", "업리카 API 키가 없어요.")
 
     try:
-        final = poll_post(post_id, key, budget=PUBLISH_CHECK_SECONDS)
+        final = poll_post(post_id, key, budget=PUBLISH_CHECK_SECONDS,
+                          workspace_id=account_workspace(row["account_id"]))
     except UplikaError as exc:
         return err(exc.code, exc.message)
     if not final:
