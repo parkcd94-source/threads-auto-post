@@ -249,6 +249,84 @@ class TestFlowCrud(StudioBase):
         res = self.api("post", "/api/accounts/conn_1", json={"schedule_time": "25:00"})
         self.assertEqual(res.get_json()["error"], "bad_time")
 
+    # -- 1.2.0 보관함 카드의 발행 계정 변경 ---------------------------
+
+    def test_switch_flow_account(self):
+        flow = self.save_flow()
+        other = self.make_account("conn_2", "helthy105")
+        res = self.api("patch", "/api/flows/%d/account" % flow["id"], json={"account_id": other})
+        payload = res.get_json()
+        self.assertTrue(payload["ok"], payload)
+        self.assertTrue(payload["changed"])
+        self.assertFalse(payload["published"])
+        self.assertEqual(payload["flow"]["account_id"], other)
+        self.assertEqual(payload["flow"]["account_handle"], "helthy105")
+        self.assertEqual(payload["account"]["handle"], "helthy105")
+
+        stored = [f for f in self.client.get("/api/load").get_json()["flows"] if f["id"] == flow["id"]][0]
+        self.assertEqual(stored["account_handle"], "helthy105")
+        self.assertEqual(stored["reply_count"], 1)
+        self.assertEqual(stored["root_content"], "오늘의 집냄새 팁")
+
+    def test_switch_flow_account_put_and_post_aliases(self):
+        flow = self.save_flow()
+        other = self.make_account("conn_2", "helthy105")
+        res = self.api("put", "/api/flows/%d/account" % flow["id"], json={"account_id": other})
+        self.assertTrue(res.get_json()["ok"], res.get_json())
+        res = self.api("post", "/api/flows/%d/account" % flow["id"], json={"account_id": "conn_1"})
+        self.assertTrue(res.get_json()["ok"], res.get_json())
+        self.assertEqual(res.get_json()["flow"]["account_handle"], "@tester")
+
+    def test_switch_flow_account_same_value_is_noop(self):
+        flow = self.save_flow()
+        payload = self.api("patch", "/api/flows/%d/account" % flow["id"],
+                           json={"account_id": flow["account_id"]}).get_json()
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["changed"])
+
+    def test_switch_flow_account_unknown_account(self):
+        flow = self.save_flow()
+        res = self.api("patch", "/api/flows/%d/account" % flow["id"], json={"account_id": "nope"})
+        self.assertEqual(res.get_json()["error"], "no_account")
+
+    def test_switch_flow_account_missing_account_id(self):
+        flow = self.save_flow()
+        res = self.api("patch", "/api/flows/%d/account" % flow["id"], json={})
+        self.assertEqual(res.get_json()["error"], "missing_account")
+
+    def test_switch_flow_account_missing_flow_404(self):
+        self.make_account()
+        res = self.api("patch", "/api/flows/9999/account", json={"account_id": "conn_1"})
+        self.assertEqual(res.status_code, 404)
+
+    def test_switch_flow_account_refused_while_publishing(self):
+        flow = self.save_flow()
+        other = self.make_account("conn_2", "helthy105")
+        conn = sqlite3.connect(self.studio.DB_PATH)
+        conn.execute("UPDATE flows SET status = 'publishing' WHERE id = ?", (flow["id"],))
+        conn.commit()
+        conn.close()
+        res = self.api("patch", "/api/flows/%d/account" % flow["id"], json={"account_id": other})
+        self.assertEqual(res.get_json()["error"], "busy")
+        stored = [f for f in self.client.get("/api/load").get_json()["flows"] if f["id"] == flow["id"]][0]
+        self.assertEqual(stored["account_id"], "conn_1")
+
+    def test_switch_flow_account_marks_published_flow(self):
+        flow = self.save_flow()
+        other = self.make_account("conn_2", "helthy105")
+        self.api("post", "/api/flows", json={"id": flow["id"], "status": "posted"})
+        payload = self.api("patch", "/api/flows/%d/account" % flow["id"],
+                           json={"account_id": other}).get_json()
+        self.assertTrue(payload["changed"])
+        self.assertTrue(payload["published"])
+        self.assertEqual(payload["flow"]["status"], "posted")
+
+    def test_switch_flow_account_requires_login(self):
+        flow = self.save_flow()
+        anon = self.studio.app.test_client()
+        res = anon.patch("/api/flows/%d/account" % flow["id"], json={"account_id": "conn_1"})
+        self.assertEqual(res.status_code, 401)
+
 
 # ---------------------------------------------------------------- 업리카 키
 
@@ -280,11 +358,60 @@ class TestApiKey(StudioBase):
             payload = client.get("/api/load", headers={"X-Studio-Passcode": self.passcode}).get_json()
             self.assertEqual(payload["keySource"], "env")
             self.assertTrue(payload["hasApiKey"])
-            res = client.post("/api/settings", headers={"X-Studio-Passcode": self.passcode},
-                              json={"apiKey": "sk_" + "c" * 60})
-            self.assertEqual(res.get_json()["error"], "env_key")
+            self.assertTrue(payload["envKeySet"])
+            self.assertEqual(payload["uplikaConnectUrl"], "https://uplika.com/dashboard/connections")
         finally:
             os.environ.pop("UPLIKA_API_KEY", None)
+
+    def test_saved_key_overrides_env_and_can_revert(self):
+        """1.2.0: 화면에서 넣은 키가 환경 변수 키를 덮어쓸 수 있어요."""
+        os.environ["UPLIKA_API_KEY"] = "sk_" + "b" * 60
+        try:
+            importlib.reload(self.studio)
+            studio = self.studio
+            studio.init_db()
+            client = studio.app.test_client()
+            hdr = {"X-Studio-Passcode": self.passcode}
+
+            res = client.post("/api/settings", headers=hdr, json={"apiKey": "sk_" + "c" * 60})
+            body = res.get_json()
+            self.assertTrue(body["ok"], body)
+            self.assertEqual(body["keySource"], "saved")
+            self.assertTrue(body["overridesEnv"])
+            self.assertEqual(client.get("/api/load", headers=hdr).get_json()["keySource"], "saved")
+
+            res = client.delete("/api/settings", headers=hdr).get_json()
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["keySource"], "env")
+            self.assertTrue(res["hasApiKey"])
+            self.assertEqual(client.get("/api/load", headers=hdr).get_json()["keySource"], "env")
+        finally:
+            os.environ.pop("UPLIKA_API_KEY", None)
+
+    def test_load_reports_version_1_2_0(self):
+        payload = self.client.get("/api/load").get_json()
+        self.assertEqual(payload["version"], "1.2.0")
+
+    def test_sync_zero_channels_returns_connect_hint(self):
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "d" * 60})
+        fake = FakeResp(200, {"data": [], "next": {"action": "connect_channel",
+                                                     "url": "https://uplika.com/dashboard/connections",
+                                                     "message": "No channel is connected yet."}})
+        with mock.patch.object(self.studio.requests, "get", return_value=fake):
+            payload = self.api("post", "/api/accounts/sync", json={}).get_json()
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["synced"], 0)
+        self.assertEqual(payload["next"]["action"], "connect_channel")
+        self.assertIn("uplika.com", payload["next"]["url"])
+        self.assertEqual(payload["accounts"], [])
+
+    def test_sync_zero_channels_without_next_still_points_to_connect(self):
+        self.api("post", "/api/settings", json={"apiKey": "sk_" + "e" * 60})
+        with mock.patch.object(self.studio.requests, "get", return_value=FakeResp(200, {"data": []})):
+            payload = self.api("post", "/api/accounts/sync", json={}).get_json()
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["synced"], 0)
+        self.assertEqual(payload["next"]["url"], "https://uplika.com/dashboard/connections")
 
     def test_sync_without_key(self):
         res = self.api("post", "/api/accounts/sync", json={})

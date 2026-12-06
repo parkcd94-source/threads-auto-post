@@ -12,7 +12,7 @@ Flask + SQLite 하나로 도는 작은 서버입니다. 업리카(Uplika) API로
 
 환경 변수
   STUDIO_PASSCODE  화면 잠금 비밀번호. 비워 두면 누구나 들어올 수 있어요.
-  UPLIKA_API_KEY   업리카 API 키(권장). 없으면 화면에서 입력한 키를 씁니다.
+  UPLIKA_API_KEY   업리카 API 키(기본값). 화면에서 저장한 키가 있으면 그 키가 우선합니다.
   DATA_DIR         SQLite/업로드 사진을 둘 폴더 (기본: 현재 폴더)
   STUDIO_SECRET    세션 쿠키 서명 키 (기본: 비밀번호에서 유도)
   PORT             로컬 실행 포트 (기본 8000)
@@ -39,7 +39,7 @@ from urllib.parse import quote
 import requests
 from flask import Flask, jsonify, make_response, redirect, request, send_file, session
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # ------------------------------------------------------------------ paths
 
@@ -56,6 +56,7 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 INDEX_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 UPLIKA_BASE = "https://api.uplika.com/v1"
+UPLIKA_CONNECT_URL = "https://uplika.com/dashboard/connections"
 UPLIKA_TIMEOUT = 20
 UPLIKA_UPLOAD_TIMEOUT = 60
 
@@ -599,14 +600,22 @@ class UplikaError(Exception):
         self.status = status
 
 
+def env_uplika_key():
+    return (os.environ.get("UPLIKA_API_KEY") or "").strip()
+
+
 def uplika_key():
-    """환경 변수 우선, 없으면 화면에서 저장한 키."""
-    env_key = (os.environ.get("UPLIKA_API_KEY") or "").strip()
-    if env_key:
-        return env_key, "env"
+    """화면에서 저장한 키 우선, 없으면 환경 변수 키.
+
+    1.2.0: 업리카 계정을 바꿔 쓸 때 화면에서 새 키를 넣어 환경 변수 키를
+    덮어쓸 수 있다. 저장한 키를 지우면 환경 변수 키로 돌아간다.
+    """
     db_key = (get_setting("uplika_api_key") or "").strip()
     if db_key:
         return db_key, "saved"
+    env_key = env_uplika_key()
+    if env_key:
+        return env_key, "env"
     return "", None
 
 
@@ -890,6 +899,8 @@ def load():
         flows=flows_list(),
         hasApiKey=bool(key),
         keySource=source,
+        envKeySet=bool(env_uplika_key()),
+        uplikaConnectUrl=UPLIKA_CONNECT_URL,
         passcodeSet=PASSCODE_SET,
         version=APP_VERSION,
     )
@@ -900,26 +911,31 @@ def load():
 
 @app.post("/api/settings")
 def settings_save():
+    """화면에서 업리카 API 키를 저장·교체한다.
+
+    환경 변수 키가 있어도 화면에서 저장한 키가 우선한다(업리카 계정을 바꿔
+    쓸 때 환경 변수를 고치지 않고 바로 키를 바꾸기 위해서).
+    """
     body = request.get_json(silent=True) or {}
-    _key, source = uplika_key()
-    if source == "env":
-        return err(
-            "env_key",
-            "지금은 UPLIKA_API_KEY 환경 변수로 연결돼 있어요. 바꾸려면 호스팅 환경 변수를 고쳐 주세요.",
-        )
     key = (body.get("apiKey") or "").strip()
     if len(key) < 20 or not re.fullmatch(r"[A-Za-z0-9_\-]{20,200}", key):
         return err("bad_key", "키 형식이 올바르지 않아요. 업리카 대시보드에서 다시 복사해 주세요.")
     set_setting("uplika_api_key", key)
-    return jsonify(ok=True, hasApiKey=True, keySource="saved")
+    return jsonify(
+        ok=True,
+        hasApiKey=True,
+        keySource="saved",
+        envKeySet=bool(env_uplika_key()),
+        overridesEnv=bool(env_uplika_key()),
+    )
 
 
 @app.delete("/api/settings")
 def settings_clear():
-    if uplika_key()[1] == "env":
-        return err("env_key", "환경 변수 키는 여기서 지울 수 없어요.")
+    """화면에서 저장한 키를 지워 환경 변수 키로 돌아간다."""
     delete_setting("uplika_api_key")
-    return jsonify(ok=True, hasApiKey=False)
+    key, source = uplika_key()
+    return jsonify(ok=True, hasApiKey=bool(key), keySource=source, envKeySet=bool(env_uplika_key()))
 
 
 # -------------------------------------------------------------- accounts
@@ -927,7 +943,7 @@ def settings_clear():
 
 @app.post("/api/accounts/sync")
 def accounts_sync():
-    key, _source = uplika_key()
+    key, source = uplika_key()
     if not key:
         return err("no_key", "업리카 API 키가 아직 없어요. 계정 탭에서 키를 넣어 주세요.")
 
@@ -951,6 +967,17 @@ def accounts_sync():
     items = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(items, list):
         items = []
+    next_hint = payload.get("next") if isinstance(payload, dict) else None
+    if not isinstance(next_hint, dict):
+        next_hint = None
+    if not items:
+        # 업리카가 "연결된 채널 없음"을 알려주면 그대로 화면에 보여 준다.
+        next_hint = next_hint or {
+            "action": "connect_channel",
+            "url": UPLIKA_CONNECT_URL,
+            "message": "No channel is connected yet. Open that link, connect one, then try again.",
+        }
+        next_hint.setdefault("url", UPLIKA_CONNECT_URL)
 
     stamp = now_iso()
     conn = connect()
@@ -1021,7 +1048,9 @@ def accounts_sync():
         ok=True,
         synced=len(items),
         accounts=accounts_list(),
-        next=payload.get("next") if isinstance(payload, dict) else None,
+        next=next_hint,
+        keySource=source,
+        uplikaConnectUrl=UPLIKA_CONNECT_URL,
     )
 
 
@@ -1265,6 +1294,40 @@ def flow_delete(fid):
         return err("not_found", "그 플로우를 찾지 못했어요.", 404)
     execute("DELETE FROM flows WHERE id = ?", (fid,))
     return jsonify(ok=True, deleted=fid)
+
+
+@app.route("/api/flows/<int:fid>/account", methods=["PATCH", "PUT", "POST"])
+def flow_switch_account(fid):
+    """초안 한 건의 발행 계정만 바꿔요(보관함 카드의 계정 변경)."""
+    row = flow_row(fid)
+    if not row:
+        return err("not_found", "그 플로우를 찾지 못했어요.", 404)
+    if (row["status"] or "") == "publishing":
+        return err("busy", "지금 발행 중이라 계정을 바꿀 수 없어요. 발행이 끝난 뒤에 바꿔 주세요.")
+
+    body = request.get_json(silent=True) or {}
+    account_id = text(body.get("account_id"), 80).strip()
+    if not account_id:
+        return err("missing_account", "바꿀 계정을 골라 주세요.")
+    account = query("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if not account:
+        return err("no_account", "그 계정을 찾지 못했어요. 계정 탭에서 새로고침해 주세요.")
+
+    was_posted = (row["status"] or "") == "posted"
+    if (row["account_id"] or "") == account_id:
+        return jsonify(ok=True, changed=False, published=was_posted, flow=flow_payload(fid))
+
+    execute(
+        "UPDATE flows SET account_id = ?, updated_at = ? WHERE id = ?",
+        (account_id, now_iso(), fid),
+    )
+    return jsonify(
+        ok=True,
+        changed=True,
+        published=was_posted,
+        account=account_dict(account[0]),
+        flow=flow_payload(fid),
+    )
 
 
 def _begin_publish(fid):

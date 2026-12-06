@@ -239,6 +239,13 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 .fmeta{margin-top:6px;font-size:9.5px;letter-spacing:.05em;color:var(--body);text-transform:none}
 .fmeta b{color:var(--acc);font-weight:600}
 .fcard-actions{display:flex;align-items:center;gap:7px;margin-top:12px;padding-top:11px;border-top:1px solid var(--line)}
+.fcard-acct{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted);white-space:nowrap;margin-right:2px}
+.fcard-acct select{font-family:var(--mono);font-size:11px;letter-spacing:.01em;color:var(--body);background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:5px 7px;max-width:38vw}
+.fcard-acct select:focus{outline:none;border-color:color-mix(in srgb,var(--acc) 55%,transparent)}
+.fcard-acct select[disabled]{opacity:.5}
+.syncnote{margin-bottom:10px}
+.syncnote .ghost{display:inline-block;text-decoration:none;margin-top:2px}
+.syncnote .ghost + .ghost{margin-left:6px}
 .publish{background:var(--acc-fill);color:var(--acc-ink);font-size:12px;font-weight:700;padding:7px 13px;border-radius:8px;text-decoration:none;letter-spacing:-.02em}
 .publish:active{transform:translateY(1px)}
 .confirm{margin-top:10px;background:color-mix(in srgb,var(--red) 9%,transparent);border:1px solid color-mix(in srgb,var(--red) 35%,transparent);border-radius:8px;padding:9px 11px;font-size:12px;color:var(--body);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -434,6 +441,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         <button data-f="posted">발행</button>
       </div>
     </div>
+    <div id="queue-note" class="syncnote"></div>
     <div id="flow-list"></div>
     <div class="empty" id="queue-empty" hidden>
       <svg viewBox="0 0 52 64"><line x1="12" y1="10" x2="12" y2="54"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="32" r="4"/><circle cx="12" cy="52" r="4"/><path d="M23 9h18M23 15h12M23 29h20M23 35h13M23 49h16M23 55h11"/><path d="M36 4l2 4 4 2-4 2-2 4-2-4-4-2 4-2 2-4z"/></svg>
@@ -447,15 +455,17 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   <section id="p-accounts" hidden>
     <div class="listhead">
       <h2>계정 관리</h2>
-      <button class="ghost" id="btn-sync">업리카 새로고침</button>
+      <button class="ghost" id="btn-sync" type="button">업리카 계정 불러오기</button>
     </div>
     <div id="key-box"></div>
+    <div id="sync-note" class="syncnote"></div>
     <div class="manual-acc">
       <input class="inp inp-sm" id="manual-handle" maxlength="40" placeholder="@elephant.9__9 · 업리카에 아직 연결 안 된 계정도 초안을 묶을 수 있어요">
       <button class="ghost" id="btn-manual-acc" type="button">계정 추가</button>
     </div>
     <div id="acct-list"></div>
     <p class="foot">업리카(uplika.com) 대시보드에서 스레드 계정을 연결하면 여기에 나타나요. 워크스페이스 1개에 스레드 1계정이 붙어요.<br>여기 적어둔 컨셉·시간·ON/OFF를 보고 제가 발행 일정을 잡아요.</p>
+    <p class="foot">업리카에 다른 계정으로 연결돼 있으면 위 <b>키 변경</b>으로 그 업리카 계정의 API 키를 넣어 주세요. 화면에서 넣은 키가 호스팅 환경 변수 키보다 우선해요.</p>
   </section>
 
 </main>
@@ -488,7 +498,8 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   var pad = function(n){ return (n < 10 ? '0' : '') + n; };
 
   var S = {
-    data: {accounts: [], flows: [], hasApiKey: false},
+    data: {accounts: [], flows: [], hasApiKey: false, keySource: null, envKeySet: false,
+           uplikaConnectUrl: 'https://uplika.com/dashboard/connections', version: ''},
     draft: blankDraft(),
     tab: 'compose',
     filter: 'all',
@@ -498,6 +509,8 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     editing: null,
     chainSig: '',
     keyEdit: false,
+    syncInfo: null,
+    autoSynced: false,
     lastFetch: 0,
     drafting: false
   };
@@ -515,6 +528,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     renderAll();
     wire();
     if (!init) refresh();
+    autoSync();
     setInterval(function(){
       if (!document.hidden && Date.now() - S.lastFetch > 120000) refresh();
     }, 120000);
@@ -526,7 +540,10 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     S.data.flows = Array.isArray(d.flows) ? d.flows : [];
     S.data.hasApiKey = !!d.hasApiKey;
     S.data.keySource = d.keySource || null;
+    if (typeof d.envKeySet === 'boolean') S.data.envKeySet = d.envKeySet;
+    if (d.uplikaConnectUrl) S.data.uplikaConnectUrl = d.uplikaConnectUrl;
     S.data.passcodeSet = d.passcodeSet;
+    if (d.version) S.data.version = d.version;
     S.lastFetch = Date.now();
     if (!S.draft.account_id || !S.data.accounts.some(function(a){ return a.id === S.draft.account_id; })){
       S.draft.account_id = firstAccountId();
@@ -540,6 +557,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         if (d && (d.accounts || d.flows || typeof d.hasApiKey === 'boolean')){
           applyData(d);
           renderAll();
+          autoSync();
         }
       })
       .catch(function(){});
@@ -601,6 +619,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     renderQueue();
     renderAccounts();
     renderKeyBox();
+    renderSyncNote();
     renderSaveMeta();
   }
 
@@ -652,7 +671,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     if (!S.data.accounts.length){
       var box = document.createElement('div');
       box.className = 'acc-empty';
-      box.innerHTML = '연결된 계정이 없어요. <button type="button" data-go="accounts">계정 탭에서 업리카 새로고침</button>을 눌러 주세요.';
+      box.innerHTML = '연결된 계정이 없어요. <button type="button" data-go="accounts">계정 탭에서 「업리카 계정 불러오기」</button>를 눌러 주세요.';
       row.appendChild(box);
       $('#hint-acct').textContent = '';
       return;
@@ -883,10 +902,27 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     });
   }
 
+  function renderQueueNote(){
+    var host = $('#queue-note');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!S.data.accounts.length || !S.data.hasApiKey) return;
+    var real = S.data.accounts.filter(function(a){ return a.status !== 'manual'; });
+    if (real.length) return;
+    var box = document.createElement('div');
+    box.className = 'keybox';
+    box.innerHTML = '<p><b>아직 업리카에 연결된 발행 계정이 없어요.</b> '
+      + '지금 보이는 계정은 관리실에 직접 적어 둔 수동 계정이라 초안 보관만 되고, 발행은 연결 뒤에 돼요. '
+      + '계정 탭에서 <b>업리카 계정 불러오기</b>를 누르거나, 업리카 대시보드에서 스레드 계정을 연결해 주세요.</p>'
+      + '<button class="ghost" type="button" data-go="accounts">계정 탭 열기</button>';
+    host.appendChild(box);
+  }
+
   function renderQueue(){
     var list = $('#flow-list');
     var rows = visibleFlows();
     var total = S.data.flows.length;
+    renderQueueNote();
     $('#queue-empty').hidden = rows.length > 0;
     list.innerHTML = '';
 
@@ -919,6 +955,8 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 
       var actions = document.createElement('div');
       actions.className = 'fcard-actions';
+
+      actions.appendChild(accountPicker(f));
 
       var edit = document.createElement('button');
       edit.type = 'button';
@@ -1006,6 +1044,60 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         card.appendChild(cf);
       }
       list.appendChild(card);
+    });
+  }
+
+  function accountPicker(f){
+    var pick = document.createElement('label');
+    pick.className = 'fcard-acct';
+    pick.innerHTML = '<span>발행 계정</span>';
+    var sel = document.createElement('select');
+    sel.setAttribute('data-flow-acct', f.id);
+    sel.title = '이 초안을 발행할 계정';
+    var matched = false;
+    S.data.accounts.forEach(function(a){
+      var o = document.createElement('option');
+      o.value = a.id;
+      o.textContent = '@' + (a.handle || a.id) + (a.status === 'manual' ? ' · 미연결' : '');
+      if (a.id === f.account_id){ o.selected = true; matched = true; }
+      sel.appendChild(o);
+    });
+    if (!S.data.accounts.length){
+      var none = document.createElement('option');
+      none.value = ''; none.textContent = '계정 없음'; none.selected = true;
+      sel.appendChild(none);
+      sel.disabled = true;
+    } else if (!matched){
+      var ghost = document.createElement('option');
+      ghost.value = ''; ghost.textContent = '계정 없음'; ghost.selected = true;
+      sel.insertBefore(ghost, sel.firstChild);
+    }
+    if (f.status === 'publishing') sel.disabled = true;
+    sel.addEventListener('change', function(){ switchFlowAccount(f, sel.value, sel); });
+    pick.appendChild(sel);
+    return pick;
+  }
+
+  function switchFlowAccount(f, accountId, sel){
+    if (!accountId || accountId === f.account_id) return;
+    var prev = f.account_id;
+    if (sel) sel.disabled = true;
+    api('api/flows/' + f.id + '/account', {
+      method:'PATCH', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({account_id: accountId})
+    }).then(function(r){ return r.json(); }).then(function(j){
+      if (!j.ok) throw new Error(j.message || '계정을 바꾸지 못했어요');
+      replaceFlow(j.flow);
+      if (S.editing === f.id) S.draft.account_id = j.flow.account_id;
+      renderAll();
+      if (j.published){
+        toast('이미 발행된 글은 표시 계정만 바꿨어요', 3600);
+      } else {
+        toast('발행 계정을 @' + (j.flow.account_handle || '?') + '로 바꿨어요', 3200);
+      }
+    }).catch(function(e){
+      if (sel){ sel.disabled = false; sel.value = prev || ''; }
+      toast(e.message || '계정을 바꾸지 못했어요', 4200);
     });
   }
 
@@ -1148,7 +1240,12 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     if (!S.data.accounts.length){
       var p = document.createElement('div');
       p.className = 'empty';
-      p.innerHTML = '<h3>연결된 계정이 없어요</h3><p>업리카에 스레드 계정을 연결한 뒤 위의 새로고침을 눌러 주세요.</p>';
+      var connectUrl = connectUrlOf();
+      p.innerHTML = '<h3>업리카에 연결된 계정이 없어요</h3>'
+        + '<p>업리카 대시보드에서 스레드 계정을 연결한 뒤 아래 버튼을 눌러 주세요. '
+        + '연결은 업리카 화면에서 스레드 로그인을 한 번 통과해야 하며, API로는 대신할 수 없어요.</p>'
+        + '<button class="ghost" type="button" data-sync>업리카 계정 불러오기</button>'
+        + '<a class="ghost" href="' + esc(connectUrl) + '" target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;margin-left:6px">업리카에서 스레드 연결하기 ↗</a>';
       list.appendChild(p);
       return;
     }
@@ -1220,6 +1317,62 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     });
   }
 
+  function connectUrlOf(){
+    return (S.syncInfo && S.syncInfo.next && S.syncInfo.next.url)
+      || S.data.uplikaConnectUrl || 'https://uplika.com/dashboard/connections';
+  }
+
+  function fmtClock(ms){
+    var d = new Date(ms || Date.now());
+    return pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function renderSyncNote(){
+    var host = $('#sync-note');
+    if (!host) return;
+    host.innerHTML = '';
+    var info = S.syncInfo;
+    if (!info) return;
+
+    if (info.synced === null || typeof info.synced === 'undefined'){
+      var bad = document.createElement('div');
+      bad.className = 'keybox';
+      bad.innerHTML = '<p>' + esc(info.message || '업리카 계정을 가져오지 못했어요') + '</p>';
+      host.appendChild(bad);
+      return;
+    }
+
+    var realCount = S.data.accounts.filter(function(a){ return a.status !== 'manual'; }).length;
+    if (!info.synced || !realCount){
+      var box = document.createElement('div');
+      box.className = 'keybox';
+      var msg = '<p><b>업리카에 연결된 스레드 계정이 ' + (info.synced || 0) + '개예요.</b>'
+        + (realCount ? '' : ' 지금 보이는 계정은 관리실에 직접 적어 둔 <b>수동 계정</b>이라 실제 발행은 되지 않아요.')
+        + ' 업리카 대시보드에서 스레드 계정을 연결하면 여기에 실제 계정으로 나타나고, 그때 수동 계정의 초안도 옮겨져요.'
+        + (info.next && info.next.message ? '<br><span style="opacity:.75">' + esc(info.next.message) + '</span>' : '')
+        + '</p>';
+      box.innerHTML = msg
+        + '<a class="ghost" href="' + esc(connectUrlOf()) + '" target="_blank" rel="noopener noreferrer">업리카에서 스레드 연결하기 ↗</a>'
+        + '<button class="ghost" type="button" data-keyedit>다른 업리카 계정의 키 넣기</button>'
+        + '<span class="saved" style="margin-left:8px;opacity:.6">' + fmtClock(info.at) + ' 확인</span>';
+      host.appendChild(box);
+      var kbtn = box.querySelector('[data-keyedit]');
+      if (kbtn) kbtn.addEventListener('click', function(){ keyEdit(); });
+      return;
+    }
+
+    var line = document.createElement('div');
+    line.className = 'keyok';
+    line.innerHTML = '<span class="led"></span><span>업리카에서 계정 ' + info.synced + '개 확인 · ' + fmtClock(info.at) + '</span>';
+    host.appendChild(line);
+  }
+
+  function keyEdit(){
+    S.keyEdit = true;
+    renderKeyBox();
+    window.scrollTo(0, 0);
+  }
+
   function saveAccount(a, savedEl){
     api('api/accounts/' + encodeURIComponent(a.id), {
       method:'POST', headers:{'Content-Type':'application/json'},
@@ -1244,27 +1397,51 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   function renderKeyBox(){
     var box = $('#key-box');
     box.innerHTML = '';
-    if (S.data.keySource === 'env'){
-      var env = document.createElement('div');
-      env.className = 'keyok';
-      env.innerHTML = '<span class="led"></span><span>업리카 API 키 연결됨 · 환경 변수 UPLIKA_API_KEY</span>';
-      box.appendChild(env);
-      return;
-    }
     if (S.data.hasApiKey && !S.keyEdit){
       var ok = document.createElement('div');
       ok.className = 'keyok';
-      ok.innerHTML = '<span class="led"></span><span>업리카 API 키 연결됨</span><button type="button">키 변경</button>';
-      ok.querySelector('button').addEventListener('click', function(){ S.keyEdit = true; renderKeyBox(); });
+      var label = S.data.keySource === 'saved'
+        ? (S.data.envKeySet ? '업리카 API 키 연결됨 · 화면에서 저장한 키 (환경 변수 키를 덮어씀)' : '업리카 API 키 연결됨 · 화면에서 저장한 키')
+        : '업리카 API 키 연결됨 · 환경 변수 UPLIKA_API_KEY';
+      ok.innerHTML = '<span class="led"></span><span>' + esc(label) + '</span>';
+      if (S.data.keySource === 'saved' && S.data.envKeySet){
+        var back = document.createElement('button');
+        back.type = 'button';
+        back.textContent = '환경 변수 키로 되돌리기 (먼저)';
+        back.addEventListener('click', function(){
+          back.disabled = true;
+          api('api/settings', {method:'DELETE'}).then(function(r){ return r.json(); }).then(function(j){
+            if (!j.ok) throw new Error(j.message || '되돌리지 못했어요');
+            S.data.hasApiKey = !!j.hasApiKey;
+            S.data.keySource = j.keySource || null;
+            S.syncInfo = null;
+            renderKeyBox(); renderSyncNote();
+            toast('환경 변수 키로 되돌렸어요 · 계정을 다시 불러올게요');
+            syncAccounts({silent:true});
+          }).catch(function(e){
+            back.disabled = false;
+            toast(e.message || '되돌리지 못했어요');
+          });
+        });
+        ok.appendChild(back);
+      }
+      var edit = document.createElement('button');
+      edit.type = 'button';
+      edit.textContent = '키 변경';
+      edit.addEventListener('click', keyEdit);
+      ok.appendChild(edit);
       box.appendChild(ok);
       return;
     }
     var kb = document.createElement('div');
     kb.className = 'keybox';
+    var hint = '업리카 대시보드에서 API 키를 복사해 넣어 주세요.';
+    if (S.data.hasApiKey && S.data.keySource === 'saved') hint = '새 API 키로 바꿀 수 있어요.';
+    if (S.data.hasApiKey && S.data.keySource === 'env') hint = '지금은 환경 변수 UPLIKA_API_KEY 키로 연결돼 있어요. 다른 업리카 계정의 키를 여기에 넣으면 그 키가 우선 적용돼요.';
     kb.innerHTML =
-      '<p>' + (S.data.hasApiKey ? '새 API 키로 바꿀 수 있어요.' : '업리카 대시보드에서 API 키를 복사해 넣어 주세요.') + '</p>' +
+      '<p>' + hint + '</p>' +
       '<div class="row"><input class="inp inp-sm" type="password" autocomplete="off" placeholder="sk_..."><button class="ghost" type="button">저장</button></div>' +
-      '<small>키는 이 미니앱의 서버 쪽에만 저장되고, 화면에는 다시 보이지 않아요.</small>';
+      '<small>키는 이 앱의 서버 쪽에만 저장되고, 화면에는 다시 보이지 않아요.</small>';
     var input = kb.querySelector('input');
     var btn = kb.querySelector('button');
     var submit = function(){
@@ -1276,38 +1453,72 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         body: JSON.stringify({apiKey: v})
       }).then(function(r){ return r.json(); }).then(function(j){
         if (!j.ok) throw new Error(j.message || '키를 저장하지 못했어요');
-        S.data.hasApiKey = true; S.keyEdit = false;
-        renderKeyBox(); renderAccounts();
-        toast('키를 저장했어요 · 계정을 새로고침할게요');
+        S.data.hasApiKey = true;
+        S.data.keySource = j.keySource || 'saved';
+        if (typeof j.envKeySet === 'boolean') S.data.envKeySet = j.envKeySet;
+        S.keyEdit = false;
+        S.syncInfo = null;
+        renderKeyBox(); renderAccounts(); renderSyncNote();
+        toast(j.overridesEnv ? '키를 저장했어요 · 환경 변수 키보다 우선 적용해요' : '키를 저장했어요 · 계정을 새로고침할게요');
         syncAccounts();
       }).catch(function(e){ toast(e.message || '키를 저장하지 못했어요'); })
         .then(function(){ btn.disabled = false; btn.textContent = '저장'; });
     };
     btn.addEventListener('click', submit);
     input.addEventListener('keydown', function(e){ if (e.key === 'Enter') submit(); });
+    if (S.data.hasApiKey){
+      var cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'ghost sm';
+      cancel.textContent = '취소';
+      cancel.style.marginTop = '8px';
+      cancel.addEventListener('click', function(){ S.keyEdit = false; renderKeyBox(); });
+      kb.appendChild(cancel);
+    }
     box.appendChild(kb);
   }
 
-  function syncAccounts(){
+  function syncAccounts(opts){
+    opts = opts || {};
     var btn = $('#btn-sync');
-    var old = btn.textContent;
-    btn.disabled = true; btn.textContent = '가져오는 중…';
-    api('api/accounts/sync', {
+    var old = btn ? btn.textContent : '';
+    if (btn){ btn.disabled = true; btn.textContent = '가져오는 중…'; }
+    return api('api/accounts/sync', {
       method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
     }).then(function(r){ return r.json(); }).then(function(j){
       if (!j.ok){
-        if (j.error === 'no_key' || j.error === 'auth'){ S.keyEdit = true; renderKeyBox(); }
+        if (j.error === 'no_key' || j.error === 'auth'){ S.keyEdit = true; }
+        S.syncInfo = {at: Date.now(), synced: null, message: j.message || '계정을 가져오지 못했어요', next: null};
+        renderKeyBox(); renderSyncNote();
+        if (opts.silent) return;
         throw new Error(j.message || '계정을 가져오지 못했어요');
       }
       S.data.accounts = j.accounts || [];
-      if (!S.draft.account_id) S.draft.account_id = firstAccountId();
+      if (j.keySource) S.data.keySource = j.keySource;
+      S.syncInfo = {at: Date.now(), synced: (typeof j.synced === 'number' ? j.synced : 0), next: j.next || null, keySource: j.keySource || null};
+      if (!S.draft.account_id || !S.data.accounts.some(function(a){ return a.id === S.draft.account_id; })){
+        S.draft.account_id = firstAccountId();
+      }
       renderAll();
-      toast(j.synced ? '계정 ' + j.synced + '개 확인했어요' : '연결된 계정이 아직 없어요');
+      if (!opts.silent){
+        toast(S.syncInfo.synced
+          ? '업리카에서 계정 ' + S.syncInfo.synced + '개 확인했어요'
+          : '업리카에 연결된 스레드 계정이 아직 없어요 · 계정 탭 안내를 확인해 주세요', 4600);
+      }
     }).catch(function(e){
-      toast(e.message || '계정을 가져오지 못했어요');
+      if (!opts.silent) toast(e.message || '계정을 가져오지 못했어요', 4600);
     }).then(function(){
-      btn.disabled = false; btn.textContent = old;
+      if (btn){ btn.disabled = false; btn.textContent = old; }
     });
+  }
+
+  function autoSync(){
+    // 화면을 열면 업리카에 연결된 계정을 한 번 조용히 확인한다.
+    if (S.autoSynced || !S.data.hasApiKey) return;
+    var real = S.data.accounts.filter(function(a){ return a.status !== 'manual'; });
+    if (real.length) return;
+    S.autoSynced = true;
+    syncAccounts({silent:true});
   }
 
   // ------------------------------------------------ media
@@ -1401,7 +1612,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     });
     $('#savebar').hidden = name !== 'compose';
     if (name === 'queue') renderQueue();
-    if (name === 'accounts') { renderAccounts(); renderKeyBox(); }
+    if (name === 'accounts') { renderAccounts(); renderKeyBox(); renderSyncNote(); }
     window.scrollTo(0, 0);
   }
 
@@ -1459,6 +1670,8 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
     document.addEventListener('click', function(e){
       var go = e.target.closest('[data-go]');
       if (go) setTab(go.getAttribute('data-go'));
+      var sync = e.target.closest('[data-sync]');
+      if (sync){ syncAccounts(); return; }
       var acc = e.target.closest('[data-acc]');
       if (acc){
         S.draft.account_id = acc.getAttribute('data-acc');
@@ -1524,7 +1737,7 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
         toast('저장했어요 · 발행을 누르면 바로 올라가요', 4200);
       });
     });
-    $('#btn-sync').addEventListener('click', syncAccounts);
+    $('#btn-sync').addEventListener('click', function(){ syncAccounts(); });
     $('#btn-manual-acc').addEventListener('click', function(){
       var input = $('#manual-handle');
       var btn = $('#btn-manual-acc');
